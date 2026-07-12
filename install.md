@@ -1,12 +1,70 @@
-# Pi Installation Guide
+# Pi Installation Checklist
 
-This document describes what to install and configure on a headless computer. Pi is already installed — do these steps inside a running Pi session.
+Headless setup. Pi is already installed. Run these steps inside a running Pi session.
 
-## Headless Setup
+## Prerequisites
 
-### Web Search Configuration
+Run `pi update` first — extensions need a recent pi version (compat exports).
 
-Create `~/.pi/web-search.json` for headless operation:
+## Uninstall Old Packages
+
+```bash
+pi uninstall npm:@latent-variable/pi-auto-continue
+pi uninstall git:github.com/sebaxzero/pi-loop-police.git
+pi uninstall npm:pi-capitals-context
+```
+
+Also remove them from `~/.pi/agent/settings.json` if still listed.
+
+### Remove db0 (replaced by pi-memory)
+
+db0 was replaced by pi-memory. If you previously installed db0, remove it:
+
+```bash
+rm -rf ~/.pi/agent/extensions/db0
+rm -f ~/.pi/agent/extensions/db0.sqlite ~/.pi/agent/db0.sqlite
+```
+
+Also remove any `db0` entry from `~/.pi/agent/settings.json` packages array if present.
+
+### Remove summarize.ts (dead code)
+
+`summarize.ts` was hardcoded to `openai/gpt-5.2` — requires an OpenAI API key and pays per call. Functionally identical to just typing "summarize" to the agent, only with a prettier viewer. Removed.
+
+```bash
+rm -f ~/.pi/agent/extensions/summarize.ts
+```
+
+## Install Packages
+
+Run in order (pi-ai must come before pi-web-access and pi-blackhole):
+
+```bash
+pi install npm:@earendil-works/pi-ai
+pi install npm:pi-web-access
+pi install npm:pi-continue
+pi install npm:pi-goal-pro
+pi install git:github.com/tavasti/pi-loop-police.git
+pi install git:github.com/k0valik/pi-blackhole.git
+pi install git:github.com/tavasti/pi-capitals-context.git
+```
+
+## Install pi-memory + qmd
+
+Plain markdown memory with semantic search via qmd.
+
+```bash
+pi install npm:pi-memory
+npm install -g @tobilu/qmd
+```
+
+qmd provides keyword (BM25), semantic (vector), and deep (hybrid) search across memory files. Without it, only core tools work — no `memory_search`.
+
+**Exit summary:** Use `/quit` or `ctrl-d` to exit Pi — this triggers the session summary (decisions, lessons, follow-ups written to daily log). `ctrl-c` does NOT trigger the summary.
+
+## Create Files
+
+### `~/.pi/web-search.json` — Headless web search
 
 ```json
 {
@@ -14,138 +72,9 @@ Create `~/.pi/web-search.json` for headless operation:
 }
 ```
 
-This disables the interactive curator browser. No display required.
+Add API keys if needed: `openaiApiKey`, `braveApiKey`, `exaApiKey`, `perplexityApiKey`, `geminiApiKey`.
 
-**API Keys (optional)** - Add to `~/.pi/web-search.json`:
-
-```json
-{
-  "workflow": "none",
-  "openaiApiKey": "sk-...",
-  "braveApiKey": "BSA_...",
-  "exaApiKey": "exa-...",
-  "perplexityApiKey": "pplx-...",
-  "geminiApiKey": "AIza..."
-}
-```
-
-Without API keys, Exa MCP works with zero configuration.
-
-### Optional Dependencies
-
-For video frame extraction (YouTube and local videos):
-
-```bash
-# Ubuntu/Debian
-sudo apt install ffmpeg
-
-# macOS
-brew install ffmpeg
-```
-
-For YouTube stream handling:
-
-```bash
-npm install -g yt-dlp
-# or
-brew install yt-dlp
-```
-
-## Remove Old Packages
-
-If migrating from a previous setup, remove `pi-auto-continue` (replaced by `pi-goal-pro`):
-
-```bash
-pi uninstall npm:@latent-variable/pi-auto-continue
-```
-
-Also remove `npm:@latent-variable/pi-auto-continue` from `~/.pi/agent/settings.json` if it's still listed.
-
-## Install Packages
-
-Run these inside Pi:
-
-```bash
-# pi-ai is a required peer dependency of pi-web-access and pi-blackhole.
-# `pi install` does NOT install peer dependencies automatically.
-pi install npm:@earendil-works/pi-ai
-
-# Web search, content extraction, GitHub cloning, video understanding
-pi install npm:pi-web-access
-
-# Mid-turn continuation for context overflow
-pi install npm:pi-continue
-
-# Goal-driven autonomous continuation (replaces pi-auto-continue)
-pi install npm:pi-goal-pro
-
-# Loop detection and breaking (fork with TOOL_CALL_REPEAT_MIN)
-pi install git:github.com/tavasti/pi-loop-police.git
-
-# Compaction + observational memory
-pi install git:github.com/k0valik/pi-blackhole.git
-
-# ALL_CAPS context file injection
-pi install npm:pi-capitals-context
-```
-
-### Verify
-
-```bash
-# Check installed packages
-cat ~/.pi/agent/settings.json | jq '.packages'
-```
-
-## Create Custom Extensions
-
-These are hand-written extensions that go in `~/.pi/agent/extensions/`:
-
-### handoff.ts — Context Transfer
-
-Transfers context to a new focused session instead of lossy compaction. Extracts what matters for your next task and creates a new session with a generated prompt.
-
-```
-# Usage:
-/handoff now implement this for teams as well
-/handoff execute phase one of the plan
-```
-
-The generated prompt appears as a draft in the editor for review/editing.
-
-### permission-gate.ts — Dangerous Command Confirmation
-
-Prompts for confirmation before running dangerous bash commands (`rm -rf`, `sudo`, `chmod 777`). In headless mode, dangerous commands are blocked by default.
-
-### plan-mode/ — Read-Only Exploration Mode
-
-Read-only mode for safe code analysis. Only read-only tools available. Extracts numbered plans from `Plan:` sections and tracks execution with `[DONE:n]` markers.
-
-```
-/plan            # Toggle plan mode
-/todos           # Show plan progress
-```
-
-Safe commands in plan mode: `cat`, `head`, `grep`, `find`, `ls`, `git status`, `git log`, `git diff`, etc.
-Blocked: `rm`, `mv`, `cp`, `mkdir`, `git add`, `git commit`, `npm install`, `sudo`, `vim`, etc.
-
-### summarize.ts — Conversation Summarization
-
-Summarizes conversation history into a structured format. Extracts text and tool calls from session entries.
-
-### todo.ts — Todo Management
-
-Manages a todo list with state stored in tool result details. Survives branching — when you branch, the todo state is automatically correct for that point in history.
-
-```
-/todos              # View the list
-# LLM can call the todo tool: list, add (text), toggle (id), clear
-```
-
-## Configure Packages
-
-### pi-blackhole
-
-Create `~/.pi/agent/pi-blackhole/pi-blackhole-config.json`:
+### `~/.pi/agent/pi-blackhole/pi-blackhole-config.json`
 
 ```json
 {
@@ -168,9 +97,7 @@ Create `~/.pi/agent/pi-blackhole/pi-blackhole-config.json`:
 }
 ```
 
-### pi-loop-police
-
-Edit `~/.pi/agent/git/github.com/tavasti/pi-loop-police/extensions/loop-police.json`:
+### `~/.pi/agent/git/github.com/tavasti/pi-loop-police/extensions/loop-police.json`
 
 ```json
 {
@@ -190,16 +117,7 @@ Edit `~/.pi/agent/git/github.com/tavasti/pi-loop-police/extensions/loop-police.j
 }
 ```
 
-These values are raised high to avoid false positives on legitimate iterative work (debugging, code analysis, repeated file reads). With a local LLM and cheap tokens, it's better to let the agent run than to stop it prematurely. `TOOL_CALL_REPEAT_MIN: 8` allows the same tool call 7 times before flagging — needed when testing scripts that must be run multiple times.
-
-You can also tune live without restart:
-```
-/loop-police set FILE_READ_LIMIT=30 STAGNATION_WINDOW=8 SEARCH_EXPAND_LIMIT=8 TOOL_CALL_REPEAT_MIN=8
-```
-
-### pi-continue
-
-Edit `~/.pi/agent/extensions/pi-continue.json`:
+### `~/.pi/agent/extensions/pi-continue.json`
 
 ```json
 {
@@ -210,123 +128,324 @@ Edit `~/.pi/agent/extensions/pi-continue.json`:
 }
 ```
 
-### pi-goal-pro
+### `~/.pi/agent/extensions/session-logger.ts` — Session Activity Logger
 
-No config file needed — defaults work. Optional tuning at the top of `~/.pi/agent/extensions/pi-goal-pro/index.ts`:
+Writes structured markdown logs to `<project>/.pi/session-log/`. Captures: user prompts, assistant thinking blocks, tool calls with results. Zero LLM cost.
 
-| Setting | Default | Description |
-|---|---|---|
-| `maxAutoTurns` | 25 | Max auto-continue turns before auto-pause |
-| `noProgressTokenThreshold` | 50 | Output tokens below this = "no progress" |
-| `maxNoProgressTurns` | 2 | Consecutive no-progress turns before auto-pause |
-| `minContinueIntervalMs` | 3000 | Debounce interval between continuations |
+```typescript
+/**
+ * Session Logger — lightweight session activity logger.
+ *
+ * Hooks into pi lifecycle events and writes structured markdown logs
+ * to `<project>/.pi/session-log/`. Captures:
+ * - User prompts
+ * - Assistant thinking blocks
+ * - Tool calls with arguments and (truncated) results
+ *
+ * No LLM calls — pure text extraction, zero token cost.
+ */
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { mkdirSync, appendFileSync } from "node:fs";
+import { join } from "node:path";
 
-Key feature: typing a message automatically suspends auto-continuation. If you see the agent doing something wrong, just type guidance — it won't override you with another "continue".
+const LOG_DIR = ".pi/session-log";
+const MAX_TOOL_OUTPUT = 1000;
 
-## Start Autonomous Work
+function ts(d: Date = new Date()): string {
+  return d.toISOString().replace(/T/, " ").replace(/\.\d+/, "");
+}
 
-```bash
-# Set a goal and start working
-/goal Refactor the auth module to use JWT with proper error handling
+function escapeMd(text: string): string {
+  return text.replace(/\\/g, "\\\\").replace(/`/g, "\\`");
+}
 
-# With optional limits (not required for local LLM)
-/goal Refactor the auth module --tokens 100k --max-turns 30
+function getThinkingBlocks(content: unknown): string[] {
+  if (!Array.isArray(content)) return [];
+  return content
+    .filter((b: any) => b?.type === "thinking" && b.thinking)
+    .map((b: any) => String(b.thinking));
+}
 
-# Pause the goal (or just type a message — auto-suspends)
-/goal pause
+function getTextBlocks(content: unknown): string[] {
+  if (!Array.isArray(content)) return [];
+  return content
+    .filter((b: any) => b?.type === "text" && b.text)
+    .map((b: any) => String(b.text));
+}
 
-# Resume later
-/goal resume
+function getToolCalls(content: unknown): any[] {
+  if (!Array.isArray(content)) return [];
+  return content.filter((b: any) => b?.type === "toolCall");
+}
 
-# Check status
-/goal status
-/continue status
-/loop-police
+function formatToolResult(result: unknown): string {
+  if (!result) return "";
+  if (Array.isArray(result)) {
+    const parts = result
+      .filter((b: any) => b?.type === "text" && b.text)
+      .map((b: any) => String(b.text));
+    const text = parts.join("\n");
+    return text.length > MAX_TOOL_OUTPUT
+      ? text.slice(0, MAX_TOOL_OUTPUT) + "\n... [truncated, " + text.length + " chars total]"
+      : text;
+  }
+  const text = typeof result === "string" ? result : JSON.stringify(result, null, 2);
+  return text.length > MAX_TOOL_OUTPUT
+    ? text.slice(0, MAX_TOOL_OUTPUT) + "... [truncated]"
+    : text;
+}
+
+function appendLog(logFile: string, line: string): void {
+  try {
+    const dir = logFile.substring(0, logFile.lastIndexOf("/"));
+    mkdirSync(dir, { recursive: true });
+    appendFileSync(logFile, line + "\n");
+  } catch (err: unknown) {
+    console.error("[session-logger] write error:", err);
+  }
+}
+
+export default function (pi: ExtensionAPI) {
+  let cwd: string = "";
+  let logFile: string = "";
+
+  pi.on("session_start", async (_event, _ctx) => {
+    cwd = process.cwd();
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+    logFile = join(cwd, LOG_DIR, `${stamp}.md`);
+
+    const header = [
+      `# Session Log — ${ts()}`,
+      ``,
+      `**Directory:** \`${cwd}\``,
+      ``,
+      `---`,
+      ``,
+    ].join("\n");
+
+    appendLog(logFile, header);
+  });
+
+  pi.on("before_agent_start", async (event, _ctx) => {
+    const prompt = event.prompt || "(empty)";
+    const entry = [
+      ``,
+      `## 💬 Prompt (${ts()})`,
+      ``,
+      escapeMd(prompt),
+      ``,
+    ].join("\n");
+    appendLog(logFile, entry);
+  });
+
+  pi.on("message_end", async (event, _ctx) => {
+    if (event.message?.role !== "assistant") return;
+    const content = event.message.content;
+
+    const thinking = getThinkingBlocks(content);
+    const text = getTextBlocks(content);
+    const toolCalls = getToolCalls(content);
+
+    const parts: string[] = [];
+
+    if (thinking.length > 0) {
+      parts.push(`### 🧠 Thinking (${ts()})`);
+      parts.push("```");
+      parts.push(thinking.join("\n"));
+      parts.push("```");
+    }
+
+    if (text.length > 0) {
+      parts.push(`### 📝 Response (${ts()})`);
+      parts.push(text.join("\n"));
+    }
+
+    if (toolCalls.length > 0) {
+      parts.push(`### 🔧 Tool Calls (${ts()})`);
+      for (const tc of toolCalls) {
+        const args = typeof tc.arguments === "string"
+          ? tc.arguments
+          : JSON.stringify(tc.arguments, null, 2);
+        parts.push(`- \`${tc.name}\`: \`${escapeMd(args.slice(0, 300))}\``);
+      }
+    }
+
+    if (parts.length > 0) {
+      appendLog(logFile, "\n" + parts.join("\n") + "\n");
+    }
+  });
+
+  pi.on("tool_execution_end", async (event, _ctx) => {
+    const output = formatToolResult(event.result);
+    const isError = event.isError ? " ⚠️ ERROR" : "";
+    const argsSummary = JSON.stringify(event.args ?? {}, null, 2).slice(0, 200);
+
+    const entry = [
+      `### 🔧 ${event.toolName}${isError} (${ts()})`,
+      ``,
+      `**Args:** \`\`\`json`,
+      escapeMd(argsSummary),
+      `\`\`\``,
+      ``,
+    ];
+
+    if (output && output.trim()) {
+      entry.push(`**Output:**`);
+      const outLines = output.split("\n");
+      entry.push("```");
+      entry.push(outLines.join("\n"));
+      entry.push("```");
+    }
+
+    entry.push("");
+    appendLog(logFile, entry.join("\n"));
+  });
+
+  pi.on("session_shutdown", async (event, _ctx) => {
+    const footer = [
+      ``,
+      `---`,
+      ``,
+      `## Session Ended (${ts()})`,
+      ``,
+      `**Reason:** ${event.reason ?? "unknown"}`,
+      ``,
+    ].join("\n");
+    appendLog(logFile, footer);
+  });
+
+  pi.registerCommand("session-log", {
+    description: "Open the latest session log file",
+    handler: async (_args, ctx) => {
+      try {
+        const logDir = join(cwd || process.cwd(), LOG_DIR);
+        const { execSync } = await import("node:child_process");
+        const files = execSync(
+          `ls -1t "${logDir}" 2>/dev/null | head -5`
+        )
+          .toString()
+          .trim()
+          .split("\n")
+          .filter(Boolean);
+
+        if (files.length === 0) {
+          ctx.ui.notify("No session logs found", "warning");
+          return;
+        }
+
+        const latest = join(logDir, files[0]);
+        ctx.ui.notify(`Latest log: ${latest}`, "info");
+
+        const { readFileSync } = await import("node:fs");
+        const content = readFileSync(latest, "utf-8");
+        pi.appendEntry("assistant", content);
+      } catch (err: unknown) {
+        ctx.ui.notify(
+          `Error: ${err instanceof Error ? err.message : String(err)}`,
+          "error"
+        );
+      }
+    },
+  });
+}
 ```
 
-Typing any message automatically suspends auto-continuation. The agent processes your input, then waits instead of kicking another "continue".
+### Other hand-written extensions (copy from this pi-setup repo)
+
+Place in `~/.pi/agent/extensions/`:
+
+- `handoff.ts` — Context transfer to new focused sessions
+- `permission-gate.ts` — Dangerous command confirmation
+- `plan-mode/index.ts` + `plan-mode/utils.ts` — Read-only exploration mode
+- `todo.ts` — Todo management
+
+## Verify
+
+### Check packages in settings.json
+
+```bash
+cat ~/.pi/agent/settings.json | jq '.packages'
+```
+
+Expected packages (in order — **pi-ai must be first**):
+```
+npm:@earendil-works/pi-ai
+npm:pi-web-access
+npm:pi-continue
+npm:pi-goal-pro
+git:github.com/tavasti/pi-loop-police.git
+git:github.com/k0valik/pi-blackhole.git
+git:github.com/tavasti/pi-capitals-context.git
+npm:pi-memory
+```
+
+### Check all config files exist
+
+```bash
+# Run this — every line should say "OK"
+for f in \
+  ~/.pi/web-search.json \
+  ~/.pi/agent/pi-blackhole/pi-blackhole-config.json \
+  ~/.pi/agent/git/github.com/tavasti/pi-loop-police/extensions/loop-police.json \
+  ~/.pi/agent/extensions/pi-continue.json \
+  ~/.pi/agent/extensions/session-logger.ts \
+  ~/.pi/agent/extensions/handoff.ts \
+  ~/.pi/agent/extensions/permission-gate.ts \
+  ~/.pi/agent/extensions/todo.ts \
+  ~/.pi/agent/extensions/plan-mode/index.ts \
+  ~/.pi/agent/memory/MEMORY.md\
+; do
+  test -f "$f" && echo "OK: $f" || echo "MISSING: $f"
+done
+```
+
+### Check pi-memory + qmd
+
+```bash
+# qmd CLI
+test -x $(which qmd) && echo "OK: qmd installed" || echo "MISSING: qmd"
+
+# Memory directory (created on first Pi use)
+test -d ~/.pi/agent/memory && echo "OK: memory directory exists" || echo "NOT YET CREATED (run Pi first)"
+```
+
+### Restart pi and verify commands
+
+- `/session-log` command works
+- `memory_write`, `memory_read`, `scratchpad`, `memory_status` tools available
+- `/goal`, `/caps`, `/plan` commands available
 
 ## Troubleshooting
 
-**Failed to load extension: Cannot find module @earendil-works/pi-ai**
+**Cannot find module .../pi-ai/dist/index.js/compat** — pi too old. Run `pi update` and restart.
 
-`pi-web-access` and `pi-blackhole` need `@earendil-works/pi-ai` as a peer dependency, but `pi install` doesn't install peer deps automatically.
+**Cannot find module @earendil-works/pi-ai** — install pi-ai first, then the affected packages. If pi won't start, temporarily remove `npm:pi-web-access` and `git:github.com/k0valik/pi-blackhole` from `~/.pi/agent/settings.json`, install pi-ai, then re-add them.
 
-Fix: install pi-ai first, then the affected packages:
-```bash
-pi install npm:@earendil-works/pi-ai
-pi install npm:pi-web-access
-pi install git:github.com/k0valik/pi-blackhole.git
-```
+**Web search not working** — check `~/.pi/web-search.json` has `workflow: "none"`, add API keys if needed.
 
-If Pi won't start at all, temporarily remove `npm:pi-web-access` and `git:github.com/k0valik/pi-blackhole` from `~/.pi/agent/settings.json`, install pi-ai, then re-add them.
-
-**Web search not working:**
-- Check `~/.pi/web-search.json` has `workflow: "none"`
-- Add API keys if needed
-
-**Pi stops after loop detection:**
-- Set a goal with `/goal <text>` — the agent will auto-continue until the goal is complete
-- If no-progress detection triggers, resume with `/goal resume`
-
-**Goal auto-pauses unexpectedly:**
-- Check `/goal status` — may be no-progress detection (agent generating very little output)
-- Resume with `/goal resume` or investigate why the agent is stuck
-
-**Goal doesn't stop when task is done:**
-- The agent must call `update_goal({ status: "complete", evidence: "..." })` to mark done
-- If it doesn't, manually type `/goal done` or `/goal pause`
-
-## Summary
-
-### Packages to Remove (if migrating)
-
-```bash
-# Old auto-continue (replaced by pi-goal-pro)
-pi uninstall npm:@latent-variable/pi-auto-continue
-
-# Original loop-police (replaced by fork with TOOL_CALL_REPEAT_MIN)
-pi uninstall git:github.com/sebaxzero/pi-loop-police.git
-```
-
-### Packages to Install
-
-```bash
-pi install npm:@earendil-works/pi-ai
-pi install npm:pi-web-access
-pi install npm:pi-continue
-pi install npm:pi-goal-pro
-pi install git:github.com/tavasti/pi-loop-police.git
-pi install git:github.com/k0valik/pi-blackhole.git
-pi install npm:pi-capitals-context
-```
-
-### Files to Create/Configure
-
-```
-~/.pi/web-search.json                        # workflow: "none"
-~/.pi/agent/extensions/handoff.ts            # context transfer
-~/.pi/agent/extensions/permission-gate.ts    # dangerous command gate
-~/.pi/agent/extensions/plan-mode/index.ts    # read-only exploration
-~/.pi/agent/extensions/plan-mode/utils.ts    # plan mode utilities
-~/.pi/agent/extensions/summarize.ts          # conversation summary
-~/.pi/agent/extensions/todo.ts               # todo management
-~/.pi/agent/extensions/pi-continue.json      # pi-continue config
-~/.pi/agent/git/github.com/tavasti/pi-loop-police/extensions/loop-police.json
-~/.pi/agent/pi-blackhole/pi-blackhole-config.json
-```
+## Reference
 
 ### Key Commands
 
-```bash
-/goal <objective>                        # Set goal and start autonomous work
-/goal status                             # Check goal progress
-/goal pause                              # Pause (or just type a message — auto-suspends)
-/goal resume                             # Resume paused goal
-/goal clear                              # Clear goal
-/continue status                         # Check continuation
-/loop-police                             # Check loop detection
-/loop-police set KEY=VAL                 # Tune loop-police live
-/plan                                    # Toggle plan mode
-/todos                                   # View todos
-```
+| Command | Purpose |
+|---|---|
+| `/goal <text>` | Set goal, start autonomous work |
+| `/goal status` | Check progress |
+| `/goal pause` | Pause (or type any message — auto-suspends) |
+| `/goal resume` | Resume |
+| `/continue status` | Check continuation |
+| `/loop-police` | Check loop detection |
+| `/loop-police set KEY=VAL` | Tune live |
+| `/plan` | Toggle read-only mode |
+| `/todos` | View todos |
+| `/session-log` | Open latest session log |
+| `/caps` | Toggle CAPS context files |
+| `/handoff <text>` | Transfer context to new session |
+
+### pi-memory
+
+Cross-session memory, plain markdown in `~/.pi/agent/memory/`. 5 tools: `memory_write`, `memory_read`, `scratchpad`, `memory_search` (qmd required), `memory_status`. Exit summary on `/quit` or `ctrl-d` (not `ctrl-c`). Optional semantic search via `qmd` CLI.
+
+### session-logger
+
+Writes `<project>/.pi/session-log/YYYY-MM-DDTHH-mm-ss.md` with prompts, thinking, tool calls. `/session-log` opens latest.
