@@ -46,6 +46,7 @@ pi install npm:pi-continue
 pi install npm:pi-goal-pro
 pi install git:github.com/tavasti/pi-loop-police.git
 pi install git:github.com/k0valik/pi-blackhole.git
+pi install npm:pi-model-aware-compaction
 pi install git:github.com/tavasti/pi-capitals-context.git
 ```
 
@@ -73,6 +74,8 @@ qmd provides keyword (BM25), semantic (vector), and deep (hybrid) search across 
 ```
 
 ### `~/.pi/agent/pi-blackhole/pi-blackhole-config.json`
+
+Note: `compactAfterTokens` is overridden by `pi-model-aware-compaction` when installed (percentage-based thresholds per model).
 
 ```json
 {
@@ -131,9 +134,6 @@ qmd provides keyword (BM25), semantic (vector), and deep (hybrid) search across 
 ```bash
 # Session activity logger — writes structured markdown to <project>/.pi/session-log/
 pi install git:github.com/tavasti/pi-session-logger
-
-# Context transfer to new focused sessions
-pi install npm:@ssweens/pi-handoff
 ```
 
 - `plan-mode/index.ts` + `plan-mode/utils.ts` — Read-only exploration mode (from this repo)
@@ -150,6 +150,7 @@ cat ~/.pi/agent/settings.json | jq '.packages'
 ```
 
 Expected packages (in order — **pi-ai must be first**):
+
 ```
 npm:@earendil-works/pi-ai
 npm:pi-web-access
@@ -159,6 +160,7 @@ git:github.com/tavasti/pi-loop-police.git
 git:github.com/k0valik/pi-blackhole.git
 git:github.com/tavasti/pi-capitals-context.git
 npm:pi-memory
+git:github.com/tavasti/pi-session-logger
 ```
 
 ### Check all config files exist
@@ -194,7 +196,59 @@ test -d ~/.pi/agent/memory && echo "OK: memory directory exists" || echo "NOT YE
 - `memory_write`, `memory_read`, `scratchpad`, `memory_status` tools available
 - `/goal`, `/caps`, `/plan` commands available
 
-## Troubleshooting
+## Pi Native Compaction (keep enabled)
+
+    Pi's built-in compaction must remain ENABLED (`compaction.enabled = true`). pi-blackhole does NOT replace Pi's compaction — it hooks into `session_before_compact` and replaces the output with its own structured summary + observational memory. If Pi's compaction is disabled, the hook never fires and blackhole never compacts.
+    
+    ## Model-Aware Compaction
+    
+    `pi-model-aware-compaction` provides percentage-based compaction thresholds per model, solving the static `compactAfterTokens` problem.
+    
+    **Create config:**
+    
+    ```bash
+    cp ~/.pi/agent/npm/node_modules/pi-model-aware-compaction/extensions/model-aware-compaction/config.json.example \
+       ~/.pi/agent/npm/node_modules/pi-model-aware-compaction/extensions/model-aware-compaction/config.json
+    ```
+    
+    **Edit `config.json`** — set thresholds as percentage of context used before compaction triggers:
+    
+    ```json
+    {
+      "global": 70,
+      "models": {
+        "Qwen3.6-27B-Q8*": 65,
+        "Qwen3.6-27B-default": 70,
+        "Qwen3.6-27B-coder": 70,
+        "Qwen3.5-122B-default": 70,
+        "Qwen3.5-122B-coder": 70,
+        "gemma-4-31B*": 70,
+        "Qwen3.6-35B-default": 75,
+        "Qwen3.6-35B-creative": 75,
+        "Qwen3.6-35B-coder": 80,
+        "Qwen3.6-35B-longctx": 80,
+        "Qwen3.5-122B-longctx": 80,
+        "gemma-4-12b*": 80,
+        "Ornith-1.0-35B*": 80,
+        "unsloth/*": 80,
+        "Qwen/Qwen3-4B*": 80
+      }
+    }
+    ```
+    
+    **Set `reserveTokens`** in `~/.pi/agent/settings.json` to provide enough buffer for tool results + system overhead between compaction checks. Value of 25000 prevents `stopReason: "length"` (model runs out of output space) which happens when context fills too close to the window before compaction fires:
+        
+    ```json
+    "compaction": {
+      "enabled": true,
+      "reserveTokens": 25000,
+      "keepRecentTokens": 20000
+    }
+    ```
+        
+    **Why 25000:** Pi checks compaction AFTER model responses. Tool results added after the check can push context well past the threshold. With contextWindow 84500 and reserveTokens 25000, compaction fires at 59500 — safe margin. Known Pi bug: `isContextOverflow` doesn't recognize `stopReason: "length"` with `output > 0` as overflow, so even when it happens Pi compacts but doesn't auto-continue.
+    
+    ## Troubleshooting
 
 **Cannot find module .../pi-ai/dist/index.js/compat** — pi too old. Run `pi update` and restart.
 
@@ -207,7 +261,7 @@ test -d ~/.pi/agent/memory && echo "OK: memory directory exists" || echo "NOT YE
 ### Key Commands
 
 | Command | Purpose |
-|---|---|
+| --- | --- |
 | `/goal <text>` | Set goal, start autonomous work |
 | `/goal status` | Check progress |
 | `/goal pause` | Pause (or type any message — auto-suspends) |
@@ -219,7 +273,7 @@ test -d ~/.pi/agent/memory && echo "OK: memory directory exists" || echo "NOT YE
 | `/todos` | View todos |
 | `/session-log` | Open latest session log |
 | `/caps` | Toggle CAPS context files |
-| `/handoff <text>` | Transfer context to new session |
+| `/handoff <text>` | Transfer context to new session (manual, via agent) |
 
 ### pi-memory
 

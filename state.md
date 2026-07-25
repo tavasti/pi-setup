@@ -1,0 +1,552 @@
+# Fix Continue State — Session Dump (2026-07-01)
+
+## Context
+
+We are reviewing and improving the Pi agent setup defined in:
+
+- `install.md` — headless Pi installation guide
+
+## Decisions Made (2026-07-09 — summarize.ts Removed)
+
+### summarize.ts removed from extensions
+
+**Reason:** Hardcoded to `openai/gpt-5.2` — requires OpenAI API key and pays per call. Functionally identical to just typing "summarize" to the agent, only with a prettier markdown viewer. Not worth the cost or maintenance.
+
+**Removed:** `~/.pi/agent/extensions/summarize.ts`
+
+**install.md updated:**
+
+- Added "Remove summarize.ts" subsection under "Uninstall Old Packages"
+- Removed from "Other hand-written extensions" list
+- Removed from verification script
+
+## Problems Identified
+
+### Problem 1: Loop-Police False Positives
+
+`pi-loop-police` activates on legitimate iterative work:
+
+- Complex file parsing/analysis where the AI reads the same file multiple times to understand failures
+- Iterative coding: write code → run script → analyze failure → fix → run again → repeat
+- These are **not loops** — they are legitimate debugging and refinement cycles
+
+**Root cause**: Loop-police is designed for weak reasoning models (Qwen, DeepSeek) that genuinely enter infinite loops. Its defaults are too aggressive for normal iterative work.
+
+### Problem 2: Auto-Continue Is Too Dumb
+
+`@latent-variable/pi-auto-continue` blindly sends "continue" after every turn:
+
+- Continues even when the task is genuinely done
+- No intelligence about task completion
+- No progress tracking
+- No evidence requirements
+
+**Root cause**: It's literally just a timer — no awareness of what the agent is doing.
+
+---
+
+## Loop-Police Tuning (Immediate Fix)
+
+Loop-police has configurable knobs that can be tuned live or persisted:
+
+### Recommended Tuning
+
+| Config Key | Current Default | Recommended | Why |
+| --- | --- | --- | --- |
+| `FILE_READ_LIMIT` | 4 | **10** | Legitimate debugging reads same file many times |
+| `STAGNATION_THRESHOLD` | 0.85 | **0.70** | 85% similarity too tight for iterative work where thinking is naturally similar |
+| `STAGNATION_WINDOW` | 4 | **6-8** | Give more turns before flagging stagnation |
+| `SEARCH_EXPAND_LIMIT` | 3 | **5-6** | Code analysis naturally searches same patterns across files |
+| `PARA_LOOP_THRESHOLD` | 3 | **4-5** | Prevents flagging repeated reasoning in complex analysis |
+
+### How to Apply
+
+Live (no restart):
+
+```
+/loop-police set FILE_READ_LIMIT=10 STAGNATION_THRESHOLD=0.70 STAGNATION_WINDOW=6 SEARCH_EXPAND_LIMIT=5
+```
+
+Persistent — edit `~/.pi/agent/git/github.com/sebaxzero/pi-loop-police/extensions/loop-police.json`:
+
+```json
+{
+  "FILE_READ_LIMIT": 10,
+  "SEARCH_EXPAND_LIMIT": 5,
+  "STAGNATION_WINDOW": 6,
+  "STAGNATION_THRESHOLD": 0.70,
+  "PARA_LOOP_THRESHOLD": 4
+}
+```
+
+### Alternative Loop Detection
+
+If loop-police still causes too many false positives even after tuning:
+
+- `apetersson/pi-loop-breaker` — lighter, only tracks repeated tool-call sequences (not thinking text), won't false-positive on reasoning
+
+---
+
+## Auto-Continue Replacement Options
+
+All options researched from GitHub/npm:
+
+### Option A: `pi-goal-pro` (Recommended)
+
+**Package**: `npm:pi-goal-pro`
+**GitHub**: <https://github.com/izzzzzi/pi-goal-pro>
+
+**What it does**:
+
+- Set a goal: `/goal Refactor the auth module`
+- Agent works autonomously toward the goal
+- **Evidence-based completion** — agent must provide concrete proof (tests passing, files created, etc.) before marking done
+- **No-progress detection** — auto-pauses if agent generates <50 tokens for 2 consecutive turns
+- **Token budgets** — `/goal ... --tokens 100k` caps spending
+- **Max turns** — `/goal ... --max-turns 20`
+- Agent gets `get_goal` and `update_goal` tools
+- User input automatically suspends auto-continuation
+- State survives compaction, reloads, and branch navigation
+
+**Commands**:
+
+```
+/goal <objective> [--tokens N] [--max-turns N]
+/goal status
+/goal pause
+/goal resume
+/goal clear
+```
+
+**Config** (in index.ts):
+
+```
+maxAutoTurns: 25
+noProgressTokenThreshold: 50
+maxNoProgressTurns: 2
+minContinueIntervalMs: 3000
+```
+
+### Option B: `pi-goal-hermes`
+
+**Package**: `npm:@ricoyudog/pi-goal-hermes`
+**GitHub**: <https://github.com/ricoyudog/pi-goal-hermes>
+
+**What it does**:
+
+- Uses a **secondary LLM (judge)** to evaluate whether the goal is actually achieved
+- The judge decides continue or stop — not a dumb timer
+- Inspired by Anthropic's Hermes goal architecture
+- Default max turns: 20
+- State persists via custom session entries
+
+**Commands**:
+
+```
+/goal <text>
+/goal status
+/goal pause
+/goal resume
+/goal done
+/goal clear
+/subgoal <text>   (add acceptance criteria)
+```
+
+**Trade-off**: Requires a second model call per turn (judge evaluation), but provides the most intelligent completion detection.
+
+### Option C: `pi-til-done`
+
+**Package**: `npm:pi-til-done`
+**GitHub**: <https://github.com/harms-haus/pi-til-done>
+
+**What it does**:
+
+- Todo-based: agent writes tasks via `write_todos`, marks complete via `edit_todos`
+- Auto-continues only while incomplete items remain
+- **Stops when all todos are done** — not blind
+- 3-second countdown before each auto-continue (user can interrupt)
+- Circuit breaker at 20 consecutive iterations
+- Event-sourced state survives branching
+
+**Tools**: `write_todos`, `list_todos`, `edit_todos`
+
+**Trade-off**: No-config package (all limits hardcoded). Agent must use todo tools (may not do so naturally without prompting).
+
+### Option D: `todo-enforcer`
+
+**Package**: `npm:todo-enforcer`
+**GitHub**: <https://github.com/buihongduc132/todo-enforcer>
+
+**What it does**:
+
+- Monitors todo state, injects prompts when agent goes idle with incomplete tasks
+- Configurable rule engine (first-match-wins)
+- Stagnation detection — stops injecting when stuck
+- Exponential backoff on errors
+- Template-based prompts with variables (`{{incomplete_count}}`, etc.)
+- External command support for dynamic logic
+
+**Trade-off**: Works with existing todo.ts extension. More complex config. 134 tests.
+
+### Option E: `pi-tasks`
+
+**Package**: `npm:pi-tasks`
+**GitHub**: <https://github.com/nczz/pi-tasks>
+
+**What it does**:
+
+- **Evidence-gated completion** — agents cannot mark work done without traceable, reproducible proof
+- Atomic step decomposition (rejects vague compound steps)
+- Compaction-safe resume
+- 12 tools for full task lifecycle
+- Ordered plan steps, scope drift detection, decision/blocker audit trails
+
+**Trade-off**: Most feature-rich but also most complex. No auto-continuation built-in (it's about execution contracts, not continuation).
+
+### Option F: `Pi-Agent-Goal`
+
+**Package**: `npm:pi-agent-goal`
+**GitHub**: <https://github.com/KristjanPikhof/Pi-Agent-Goal>
+
+**What it does**:
+
+- Persistent `/goal` workflows with acceptance criteria
+- Agent-drafted goal proposals with interactive review
+- Opt-in auto-continuation (not automatic by default)
+- Compaction-safe state
+- Import context from docs/PRDs
+
+**Trade-off**: More manual — `/goal start` queues one handoff, not automatic background work. Continuation is opt-in via `--goal-continuation` flag.
+
+---
+
+## Comparison Matrix
+
+| Feature | pi-auto-continue (current) | pi-goal-pro | pi-goal-hermes | pi-til-done | todo-enforcer | pi-tasks |
+| --- | --- | --- | --- | --- | --- | --- |
+| Intelligent stop | ❌ | ✅ evidence | ✅ LLM judge | ✅ todos done | ✅ stagnation | ✅ evidence gates |
+| No-progress detection | ❌ | ✅ | ❌ | ❌ | ✅ | ❌ |
+| Token budget | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ |
+| Max turns | ❌ | ✅ | ✅ (20) | ✅ (20) | ✅ (config) | ❌ |
+| User input suspends | ❌ | ✅ | ❌ | ✅ (countdown) | ❌ | N/A |
+| Compaction survival | N/A | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Configurable | ❌ | ✅ | ❌ | ❌ (hardcoded) | ✅ | N/A |
+| Complexity | Low | Medium | Medium | Low | High | High |
+
+---
+
+## Recommended New Setup
+
+### Replace `@latent-variable/pi-auto-continue` with `pi-goal-pro`
+
+```bash
+# Remove old
+# (remove from settings.json packages array)
+
+# Install new
+pi install npm:pi-goal-pro
+```
+
+### Tune loop-police
+
+Edit `~/.pi/agent/git/github.com/tavasti/pi-loop-police/extensions/loop-police.json`:
+
+```json
+{
+  "MIN_THINKING_WINDOW": 80,
+  "MAX_THINKING_WINDOW": 2000,
+  "CHECK_STRIDE": 50,
+  "PARA_MIN_LEN": 40,
+  "PARA_FINGERPRINT_LEN": 60,
+  "PARA_LOOP_THRESHOLD": 30,
+  "STAGNATION_WINDOW": 8,
+  "STAGNATION_THRESHOLD": 0.85,
+  "FILE_READ_LIMIT": 30,
+  "SEARCH_EXPAND_LIMIT": 8,
+  "CONSECUTIVE_LOOP_LIMIT": 8,
+  "TOOL_CALL_REPEAT_MIN": 8,
+  "TOOL_LOOP_BAN": 0
+}
+```
+
+Note: Uses fork `tavasti/pi-loop-police` which adds `TOOL_CALL_REPEAT_MIN` config to control tool-call loop sensitivity.
+
+### Usage
+
+```
+# Start work
+/goal Refactor the auth module to use JWT with proper error handling --tokens 100k --max-turns 30
+
+# Check status
+/goal status
+
+# Pause if needed
+/goal pause
+
+# Resume later
+/goal resume
+```
+
+### Alternative: If you want LLM-judge evaluation instead of evidence-based
+
+```bash
+pi install npm:@ricoyudog/pi-goal-hermes
+```
+
+---
+
+## Files in Project
+
+- `install.md` — headless Pi installation guide
+- `state.md` — this file (session state dump)
+
+## Decisions Made (2026-07-09)
+
+### Full Install Audit — Missing items fixed
+
+Discovered two items from the install checklist were not actually applied:
+
+1. **`npm:@earendil-works/pi-ai` missing from settings.json** — Package was installed on disk but not listed in `~/.pi/agent/settings.json` packages array. This is critical because `pi-web-access` and `pi-blackhole` depend on it. **Fixed:** Added it as the first entry in the packages array.
+
+2. **`~/.pi/agent/extensions/pi-continue.json` missing** — The hand-created config file was never written. **Fixed:** Created with the config from install.md.
+
+3. **db0 not initialized** — `npx @db0-ai/pi init` had not been run. **Fixed:** Ran init, `db0/index.ts` already existed (was renamed earlier), `db0.sqlite` will be created on first Pi restart.
+
+### install.md Updated with Verification Script
+
+Added an explicit verification section that checks every config file and extension exists, plus a note that `db0.sqlite` is created on first Pi run (not during init). This prevents the same "I followed the instructions but things are missing" problem from happening again.
+
+### db0 Memory — Replaced by pi-memory (2026-07-09)
+
+**Replaced because:** db0's auto-extraction is narrow (~20 regex patterns, catches ~5-10% of useful facts). pi-memory is lighter (zero deps), has proper semantic search via qmd, KV cache optimization, and exit summaries via the main LLM.
+
+**To restore db0** (if ever needed, see "Decisions Made (2026-07-09 — db0 Fork)"):
+
+```bash
+rm -rf ~/.pi/agent/extensions/db0
+cd /tmp && rm -rf db0-fork
+git clone --depth 1 https://github.com/tavasti/db0.git db0-fork
+cp -r db0-fork/packages/integrations/pi/src ~/.pi/agent/extensions/db0/
+cd ~/.pi/agent/extensions/db0
+cat > package.json << 'PKGJSON'
+{
+  "name": "db0-pi-extension-fork",
+  "type": "module",
+  "private": true,
+  "dependencies": {
+    "@db0-ai/core": "^0.3.0",
+    "@db0-ai/backends-sqlite": "^0.3.0",
+    "typebox": "^1.0.0"
+  },
+  "pi": { "extensions": ["./index.ts"] }
+}
+PKGJSON
+npm install
+```
+
+### pi-memory + qmd — Current memory solution
+
+- **Install:** `pi install npm:pi-memory` + `npm install -g @tobilu/qmd`
+- **Storage:** Plain markdown in `~/.pi/agent/memory/` (MEMORY.md, SCRATCHPAD.md, daily/*.md)
+- **Tools:** `memory_write`, `memory_read`, `scratchpad`, `memory_search` (qmd required), `memory_status`
+- **Exit summary:** On `/quit` or `ctrl-d`, main LLM summarizes decisions/lessons/follow-ups into daily log
+- **Context injection:** MEMORY.md + scratchpad + today's/yesterday's daily log injected every turn (capped at 16K chars)
+- **KV cache optimization:** Stable snapshot mode — same bytes across turns, doesn't bust llama.cpp prefix cache
+- **Search:** Optional `qmd` CLI for keyword (BM25), semantic (vector), and deep (hybrid) search
+- **No auto-extraction during session** — relies on agent calling `memory_write` when prompted, plus exit summary
+- **Ctrl-c does NOT trigger exit summary** — use `/quit` or `ctrl-d` for the summary to run
+- **Lifecycle transitions** (`/reload`, `/new`, `/resume`, `/fork`) skip summary by default (set `PI_MEMORY_SUMMARIZE_TRANSITIONS=1` to change)
+
+## Decisions Made (2026-07-03)
+
+### Session Logger + pi-memory
+
+**Problem**: Pi sessions are stored as JSONL in `~/.pi/agent/sessions/` — hard to read, search, or reference from future sessions. No automatic collection of decisions/discussions into the project directory.
+
+**Chosen**: Two complementary solutions:
+
+1. **session-logger.ts** — lightweight extension, zero LLM cost
+   - Hooks: `session_start`, `before_agent_start`, `message_end`, `tool_execution_end`, `session_shutdown`
+   - Writes structured markdown to `<project>/.pi/session-log/YYYY-MM-DDTHH-mm-ss.md`
+   - Captures: user prompts, assistant thinking blocks, tool calls with args and (truncated) results
+   - No summary generation at shutdown (user's LLM is slow: 20-25 t/s)
+   - `/session-log` command opens the latest log
+   - Location: `~/.pi/agent/extensions/session-logger.ts`
+
+2. **pi-memory** (`npm:pi-memory`) — cross-session memory
+   - Plain markdown files in `~/.pi/agent/memory/` (MEMORY.md, SCRATCHPAD.md, daily/*.md)
+   - 5 tools: `memory_write`, `memory_read`, `scratchpad`, `memory_search` (qmd required), `memory_status`
+   - Exit summary on `/quit` or `ctrl-d` — main LLM extracts decisions/lessons/follow-ups into daily log
+   - Context injection: MEMORY.md + scratchpad + daily logs injected every turn (capped at 16K chars)
+   - KV cache stable snapshot mode — doesn't bust llama.cpp prefix cache
+   - Optional `qmd` CLI for keyword/semantic/deep search
+   - No auto-extraction during session — agent calls `memory_write` when prompted
+
+**Why not other memory solutions:**
+
+- **Engram** — most mature (4,200+ stars) but requires Go binary, overkill for multi-device setup
+- **pi-hippocampus** — needs local LLM server (Ollama-compatible), 8B+ model. User's max is Qwen3.5-4B on hermo
+- **Mem0** — no native Pi integration, requires manual extension writing
+- **db0** — replaced by pi-memory. Auto-extraction too narrow (~20 patterns, catches ~5-10% of useful facts)
+
+**Why this combo**: session-logger gives human-readable, git-commitable logs. pi-memory gives plain markdown memory files with optional semantic search. Both are zero-dependency (pi-memory has 0 required deps).
+
+## Decisions Made (2026-07-09 — db0 Fork)
+
+### db0 Extension Forked to Fix Pi 0.80.x API Compatibility
+
+**Problem**: `@db0-ai/pi` v0.3.0 is incompatible with Pi 0.80.x extension API:
+
+- Uses `inputSchema` (JSON schema) — Pi expects `parameters` (TypeBox `TSchema`)
+- `execute(args)` — Pi expects `execute(toolCallId, params, signal, onUpdate, ctx)`
+- Returns plain string — Pi expects `{ content: [{ type: "text", text: "..." }] }`
+- `before_agent_start` returns nothing — Pi expects `{ systemPrompt: "..." }` or `{ message: {...} }`
+- `turn_end` reads `content` as string — Pi sends content as array of blocks
+- SQLite file never created on first load (only persisted after first write)
+- `union`/`literal` schema format not supported by Pi — must use `Type.String({ enum: [...] })`
+
+**Fix**: Forked upstream `db0-ai/db0` monorepo to `github.com/tavasti/db0`. Fix merged into `main` branch.
+
+**Install** (from `install.md`):
+
+```bash
+rm -rf ~/.pi/agent/extensions/db0
+cd /tmp && rm -rf db0-fork
+git clone --depth 1 https://github.com/tavasti/db0.git db0-fork
+cp -r db0-fork/packages/integrations/pi/src ~/.pi/agent/extensions/db0/
+cd ~/.pi/agent/extensions/db0
+# Create package.json with deps: @db0-ai/core, @db0-ai/backends-sqlite, typebox ^1.0.0
+npm install
+```
+
+**Additional fixes**:
+
+- Explicit `backend.persist()` call on startup ensures `db0.sqlite` is created immediately
+- Proper Pi extension entry point (`index.ts` with default export function)
+- `Type.String({ enum: [...] })` for scope parameter instead of unsupported `union`/`literal`
+
+**Status**: Working on all computers. `db0_memory_list`, `db0_memory_write`, `db0_memory_search` tools functional.
+
+## Decisions Made (2026-07-25 — isContextOverflow Local Fix)
+
+### Pi updated to 0.82.0, local fix applied for `isContextOverflow` bug
+
+**Issue**: Pi GitHub #7020 — "Sometimes Pi doesn't continue after compaction"
+**Root cause**: `isContextOverflow` function doesn't detect overflow when model returns `stopReason="length"` with `output > 0`
+**Symptom**: Pi compacts but sets `willRetry: false`, session stops progressing
+
+### What was fixed
+
+**Patch 1: `overflow.js`** — `isContextOverflow` Case 3
+
+- **File**: `pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/utils/overflow.js`
+- **Before**: Required `message.usage.output === 0` AND `inputTokens >= contextWindow * 0.99`
+- **After**: Removed `output === 0` requirement, lowered threshold to `contextWindow * 0.90`
+- **Why**: When a model hits max output tokens, it may generate 1+ tokens before stopping. The `output === 0` check missed this. The 0.99 threshold was too close to the window edge.
+
+**Patch 2: `agent-session.js`** — `_checkCompaction` threshold path
+
+- **File**: `pi-coding-agent/dist/core/agent-session.js`
+- **Before**: `shouldCompact` path always used `willRetry: false`
+- **After**: When `stopReason === "length"`, sets `willRetry: true`
+- **Why**: Even if overflow detection misses, the threshold path should retry when the model clearly wants to continue but ran out of output space.
+
+### Backups
+
+Original files backed up to: `backups/pre-overflow-fix-20260725-115657/`
+
+- `overflow.js.bak` (9400 bytes)
+- `agent-session.js.bak` (116116 bytes)
+
+### Verification
+
+Ran `test_pi.py` — 7/7 tests passed after patch. Pi starts, loads model, executes real tasks correctly.
+
+### Why `reserveTokens: 25000` is a workaround, not a fix
+
+Increasing `reserveTokens` moves the compaction threshold earlier, preventing the model from running out of output tokens. But if context grows past the threshold anyway (e.g. large tool results), the same problem recurs. The local fix addresses the root cause so Pi properly recovers from `stopReason: "length"` regardless of when it happens.
+
+### Notes for future Pi updates
+
+This fix must be re-applied after every `pi update` because it modifies files in `node_modules`. Track Pi GitHub #7020 for the upstream fix.
+
+## Decisions Pending
+
+1. Any other packages in the current setup that need review?
+2. Any other packages in the current setup that need review?
+
+## Decisions Resolved
+
+- `continue-packages-summary.md` removed — no longer relevant after migrating to `pi-goal-pro`.
+
+## Decisions Made (2026-07-01)
+
+### Chosen: `pi-goal-pro` replaces `pi-auto-continue`
+
+**Rationale**: User input auto-suspend is the deciding feature. With pi-goal-hermes, typing a correction doesn't stop the auto-continue from firing again immediately after. With pi-goal-pro, typing any message suspends auto-continuation — if you see the agent doing something wrong, you can intervene and it won't kick the ball back.
+
+**Also chosen for**: no-progress detection (safety net), token budgets, max turns, test suite + CI (more reliable package).
+
+**What was dropped**: `@latent-variable/pi-auto-continue` — blindly sends "continue" with no intelligence about task completion.
+
+### Loop-Police: Forked to fix tool-call loop false positives
+
+Tool call loop detection had **no configurable threshold** — triggered on just 2 identical calls. This blocked legitimate repeated tool use (e.g. running a test script multiple times).
+
+**Fix**: Added `TOOL_CALL_REPEAT_MIN` config key to fork `tavasti/pi-loop-police`.
+
+- Default: 3 (up from implicit 2) — small safe improvement for all users
+- Our config: 8 — allows same tool call 7 times before flagging
+
+**Fork**: <https://github.com/tavasti/pi-loop-police>
+**Install**: `pi install git:github.com/tavasti/pi-loop-police.git`
+
+Actual config values applied:
+
+```json
+{
+  "MIN_THINKING_WINDOW": 80,
+  "MAX_THINKING_WINDOW": 2000,
+  "CHECK_STRIDE": 50,
+  "PARA_MIN_LEN": 40,
+  "PARA_FINGERPRINT_LEN": 60,
+  "PARA_LOOP_THRESHOLD": 30,
+  "STAGNATION_WINDOW": 8,
+  "STAGNATION_THRESHOLD": 0.85,
+  "FILE_READ_LIMIT": 30,
+  "SEARCH_EXPAND_LIMIT": 8,
+  "CONSECUTIVE_LOOP_LIMIT": 8,
+  "TOOL_CALL_REPEAT_MIN": 8,
+  "TOOL_LOOP_BAN": 0
+}
+```
+
+Key changes from defaults: FILE_READ_LIMIT 4→30, SEARCH_EXPAND_LIMIT 3→8, STAGNATION_WINDOW 4→8, PARA_LOOP_THRESHOLD 3→30, CONSECUTIVE_LOOP_LIMIT 2→8, TOOL_CALL_REPEAT_MIN (new) = 8.
+
+### Loop-Police Config Verified (2026-07-03)
+
+Tested `TOOL_CALL_REPEAT_MIN: 8` with `bash test-loop.sh` using separate tool calls:
+
+- **Different arguments** (`test-loop.sh 1`, `test-loop.sh 2`, ...): 11 identical-command calls with varying args — **no trigger** (treated as different commands)
+- **Exact same command** (`bash test-loop.sh`): allowed 7 repetitions, **blocked on 8th call** with `⚠️ TOOL CALL LOOP` message
+- Config works as expected — 7 identical tool calls allowed, 8th is blocked
+
+### install.md Updated
+
+- Added "Remove Old Packages" section with `pi uninstall npm:@latent-variable/pi-auto-continue`
+- Replaced `pi-auto-continue` with `pi-goal-pro` in install commands
+- Updated loop-police config with actual high values
+- Added pi-goal-pro config section
+- Replaced `/auto-continue-set` with `/goal` commands in "Start Autonomous Work"
+- Added goal-related troubleshooting entries
+- Updated summary sections
+
+### Notes on Rejected Alternatives (kept for future reference)
+
+**pi-goal-hermes**: Dropped because it lacks user-input auto-suspend. Would need a small code patch to add. Still viable if pi-goal-pro proves unreliable — the independent judge evaluation is its strength.
+
+**pi-til-done**: Dropped — todo-based approach requires the agent to use todo tools naturally. No-config package (hardcoded limits) is less flexible.
+
+**todo-enforcer**: Dropped — more complex config, works with existing todo.ts extension but overkill for our needs.
+
+**pi-tasks**: Dropped — excellent for execution contracts but no auto-continuation built-in. Could complement pi-goal-pro later if evidence-gated completion becomes important.
