@@ -110,6 +110,7 @@ pi install git:github.com/tavasti/pi-capitals-context.git
 pi install git:github.com/tavasti/pi-loop-police.git
 pi install git:github.com/k0valik/pi-blackhole.git
 pi install npm:pi-model-aware-compaction
+pi install git:github.com/tavasti/pi-compact-recovery.git
 
 # Subagents and collaboration
 pi install npm:pi-subagents-j0k3r
@@ -184,29 +185,70 @@ cp ~/.pi/agent/npm/node_modules/pi-model-aware-compaction/extensions/model-aware
 
 **Why 25000:** Pi checks compaction AFTER model responses. Tool results added after the check can push context well past the threshold. With contextWindow 84500 and reserveTokens 25000, compaction fires at 59500 — safe margin.
 
+### Model contextWindow override (workaround for Pi bug)
+
+Pi does not read `contextWindow` from `~/.pi/agent/models.json` when building the runtime model object — it defaults to 0, which breaks all proactive compaction (thresholds become nonsensical). The only way to inject `contextWindow` is via `modelOverrides` in `settings.json`.
+
+**Apply this to `settings.json`** — merge the `providers` section, listing each model with its matching `contextWindow` from `models.json`:
+
+```json
+{
+  "providers": {
+    "aivo": {
+      "modelOverrides": {
+        "Qwen3.6-27B-default": { "contextWindow": 160300 },
+        "Qwen3.6-27B-coder": { "contextWindow": 160300 },
+        "Qwen3.6-27B-Q8-default": { "contextWindow": 84500 },
+        "Qwen3.6-27B-Q8-coder": { "contextWindow": 84500 },
+        "Qwen3.6-35B-default": { "contextWindow": 200000 },
+        "Qwen3.6-35B-creative": { "contextWindow": 200000 },
+        "Qwen3.6-35B-coder": { "contextWindow": 262144 },
+        "Qwen3.6-35B-longctx": { "contextWindow": 262144 },
+        "gemma-4-31B-default": { "contextWindow": 118000 },
+        "gemma-4-31B-coder": { "contextWindow": 118000 },
+        "gemma-4-12b-default": { "contextWindow": 262144 },
+        "gemma-4-12b-coder": { "contextWindow": 262144 },
+        "Qwen3.5-122B-default": { "contextWindow": 120000 },
+        "Qwen3.5-122B-coder": { "contextWindow": 120000 },
+        "Qwen3.5-122B-longctx": { "contextWindow": 262144 },
+        "Ornith-1.0-35B-default": { "contextWindow": 262144 },
+        "Ornith-1.0-35B-coder": { "contextWindow": 262144 },
+        "North-Mini-Code-1.0-default": { "contextWindow": 319000 },
+        "North-Mini-Code-1.0-coder": { "contextWindow": 319000 }
+      }
+    }
+  }
+}
+```
+
+If you add or remove models from `models.json`, update this section accordingly. Values must match the `contextWindow` in `~/.pi/agent/models.json`.
+
 ### Local Patch: `isContextOverflow` bug fix (GitHub #7020)
 
 Pi's `isContextOverflow` doesn't detect overflow when `stopReason: "length"` has `output > 0`. [Issue #7020](https://github.com/earendil-works/pi/issues/7020) is open. Apply this patch and re-apply after each `pi update`:
 
 ```bash
-# Find the actual paths (may vary by pi version)
-OVERFLOW_JS=$(find ~/.pi/agent/npm/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/utils/overflow.js 2>/dev/null)
-AGENT_JS=$(find ~/.pi/agent/npm/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js 2>/dev/null)
+# Back up originals
+BACKUP_DIR=~/.pi/agent/pi-patches-backups/$(date +%Y%m%d)
+mkdir -p "$BACKUP_DIR"
 
-# Patch 1: overflow.js — remove output===0 check, lower threshold
-# In isContextOverflow Case 3, replace:
-#   if (contextWindow && message.stopReason === "length" && message.usage.output === 0) {
-#       if (inputTokens >= contextWindow * 0.99) {
-# With:
-#   if (contextWindow && message.stopReason === "length") {
-#       if (inputTokens >= contextWindow * 0.90) {
+# overflow.js exists in 3 locations — patch all of them
+for f in \
+  $(find /home/$USER/.nvm/versions/node/*/lib/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/utils/overflow.js 2>/dev/null) \
+  $(find ~/.pi/agent/npm/node_modules/@earendil-works/.pi-coding-agent-*/node_modules/@earendil-works/pi-ai/dist/utils/overflow.js 2>/dev/null) \
+  ~/.pi/agent/npm/node_modules/@earendil-works/pi-ai/dist/utils/overflow.js; do
+  [ -f "$f" ] || continue
+  cp "$f" "$BACKUP_DIR/$(basename $(dirname $(dirname $(dirname $f))))-overflow.js.bak"
+  sed -i 's/message.stopReason === "length" && message.usage.output === 0/message.stopReason === "length"/g' "$f"
+  sed -i 's/contextWindow \* 0.99/contextWindow * 0.90/g' "$f"
+done
 
-# Patch 2: agent-session.js — threshold path willRetry
-# In _checkCompaction, replace:
-#   return await this._runAutoCompaction("threshold", false);
-# With:
-#   const willRetry = assistantMessage.stopReason === "length";
-#   return await this._runAutoCompaction("threshold", willRetry);
+# agent-session.js — only in the global pi-coding-agent
+AGENT_JS=$(find /home/$USER/.nvm/versions/node/*/lib/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js 2>/dev/null)
+if [ -f "$AGENT_JS" ]; then
+  cp "$AGENT_JS" "$BACKUP_DIR/agent-session.js.bak"
+  sed -i 's/return await this\._runAutoCompaction("threshold", false);/const willRetry = assistantMessage.stopReason === "length";\n            return await this._runAutoCompaction("threshold", willRetry);/' "$AGENT_JS"
+fi
 ```
 
 See `state.md` section "Decisions Made (2026-07-25)" for full details and backup locations.
@@ -268,6 +310,13 @@ Note: `compactAfterTokens` is overridden by `pi-model-aware-compaction` when ins
 }
 ```
 
+**permission-gate.ts** — Replaces the command-safety functionality gentle-pi previously provided. Blocks `rm -rf`, `sudo`, and `chmod/chown 777` in headless mode. Pi ships it as an example — copy it if missing:
+
+```bash
+cp $(find ~/.nvm/versions/node/*/lib/node_modules/@earendil-works/pi-coding-agent/examples/extensions/permission-gate.ts 2>/dev/null | head -1) \
+   ~/.pi/agent/extensions/permission-gate.ts
+```
+
 ## Verify
 
 ### Check packages in settings.json
@@ -293,6 +342,7 @@ npm:@juicesharp/rpiv-ask-user-question
 npm:pi-btw
 npm:pi-model-aware-compaction
 npm:@felipefontoura/pi-sdd-kit
+git:github.com/tavasti/pi-compact-recovery.git
 ```
 
 ### Check all config files exist
@@ -303,10 +353,20 @@ for f in \
   ~/.pi/web-search.json \
   ~/.pi/agent/pi-blackhole/pi-blackhole-config.json \
   ~/.pi/agent/git/github.com/tavasti/pi-loop-police/extensions/loop-police.json \
+  ~/.pi/agent/extensions/permission-gate.ts \
+  ~/.pi/agent/git/github.com/tavasti/pi-compact-recovery/extensions/compact-recovery.json \
 ; do
   test -f "$f" && echo "OK: $f" || echo "MISSING: $f"
 done
 ```
+
+### Check modelOverrides are set
+
+```bash
+cat ~/.pi/agent/settings.json | jq '.providers.aivo.modelOverrides | length'
+```
+
+Expected: `19` (one entry per model in `models.json`). If `null` or `0`, the contextWindow override is missing and compaction will not trigger proactively.
 
 ### Restart pi and verify commands
 

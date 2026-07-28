@@ -253,24 +253,27 @@ test -d ~/.pi/agent/memory && echo "OK: memory directory exists" || echo "NOT YE
     Pi's `isContextOverflow` doesn't detect overflow when `stopReason: "length"` has `output > 0`. [Issue #7020](https://github.com/earendil-works/pi/issues/7020) is open. Apply this patch and re-apply after each `pi update`:
 
     ```bash
-    # Find the actual paths (may vary by pi install location)
-    OVERFLOW_JS=$(find ~/.pi/agent/npm/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/utils/overflow.js 2>/dev/null)
-    AGENT_JS=$(find ~/.pi/agent/npm/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js 2>/dev/null)
+    # Back up originals
+    BACKUP_DIR=~/.pi/agent/pi-patches-backups/$(date +%Y%m%d)
+    mkdir -p "$BACKUP_DIR"
 
-    # Patch 1: overflow.js — remove output===0 check, lower threshold
-    # In isContextOverflow Case 3, replace:
-    #   if (contextWindow && message.stopReason === "length" && message.usage.output === 0) {
-    #       if (inputTokens >= contextWindow * 0.99) {
-    # With:
-    #   if (contextWindow && message.stopReason === "length") {
-    #       if (inputTokens >= contextWindow * 0.90) {
+    # overflow.js exists in 3 locations — patch all of them
+    for f in \
+      $(find /home/$USER/.nvm/versions/node/*/lib/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/utils/overflow.js 2>/dev/null) \
+      $(find ~/.pi/agent/npm/node_modules/@earendil-works/.pi-coding-agent-*/node_modules/@earendil-works/pi-ai/dist/utils/overflow.js 2>/dev/null) \
+      ~/.pi/agent/npm/node_modules/@earendil-works/pi-ai/dist/utils/overflow.js; do
+      [ -f "$f" ] || continue
+      cp "$f" "$BACKUP_DIR/$(basename $(dirname $(dirname $(dirname $f))))-overflow.js.bak"
+      sed -i 's/message.stopReason === "length" && message.usage.output === 0/message.stopReason === "length"/g' "$f"
+      sed -i 's/contextWindow \* 0.99/contextWindow * 0.90/g' "$f"
+    done
 
-    # Patch 2: agent-session.js — threshold path willRetry
-    # In _checkCompaction, replace:
-    #   return await this._runAutoCompaction("threshold", false);
-    # With:
-    #   const willRetry = assistantMessage.stopReason === "length";
-    #   return await this._runAutoCompaction("threshold", willRetry);
+    # agent-session.js — only in the global pi-coding-agent
+    AGENT_JS=$(find /home/$USER/.nvm/versions/node/*/lib/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js 2>/dev/null)
+    if [ -f "$AGENT_JS" ]; then
+      cp "$AGENT_JS" "$BACKUP_DIR/agent-session.js.bak"
+      sed -i 's/return await this\._runAutoCompaction("threshold", false);/const willRetry = assistantMessage.stopReason === "length";\n            return await this._runAutoCompaction("threshold", willRetry);/' "$AGENT_JS"
+    fi
     ```
 
     ## Troubleshooting

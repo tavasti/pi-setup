@@ -7,6 +7,43 @@ We are reviewing and improving the Pi agent setup defined in:
 - `install.md` — headless Pi installation guide
 - `gentleman-install.md` — experimental gentle-pi setup
 
+## Decisions Made (2026-07-28 — contextWindow Override)
+
+### Model contextWindow override in settings.json
+
+**Problem**: Pi does not read `contextWindow` from `~/.pi/agent/models.json` when building the runtime model object. The field exists in `models.json` with correct per-model values, but `model.contextWindow` is undefined at runtime, defaulting to 0. This breaks all proactive compaction:
+
+- `shouldCompact`: threshold becomes `0 - 25000 = -25000` (always false)
+- `isContextOverflow`: skipped when `contextWindow` is 0 (falsy)
+- `model-aware-compaction`: percentage thresholds calculated against 0
+
+**Root cause**: Pi bug — the `contextWindow` field from `models.json` is not passed through to the model instance used by providers. No provider-level default exists.
+
+**Fix**: Add `modelOverrides` to `settings.json` with per-model `contextWindow` values matching `models.json`. Covers all 19 aivo models.
+
+**Files changed**: `~/.pi/agent/settings.json` (added `providers.aivo.modelOverrides`), `gentleman-install.md` (documented the workaround).
+
+## Decisions Made (2026-07-28 — Post-Update Patch Re-application)
+
+### isContextOverflow patch re-applied after `pi update`
+
+**Problem**: After `pi update`, the local `isContextOverflow` patch (GitHub #7020) was lost because files in `node_modules` are overwritten during updates.
+
+**What was found unpatched:**
+
+| File | Location | Status |
+| --- | --- | --- |
+| `overflow.js` | Global pi-coding-agent (`~/.nvm/.../pi-coding-agent/node_modules/.../overflow.js`) | Unpatched |
+| `overflow.js` | Agent-local pi-coding-agent (`~/.pi/agent/.../.pi-coding-agent-QhIbQT86/node_modules/.../overflow.js`) | Unpatched |
+| `overflow.js` | Agent-level pi-ai (`~/.pi/agent/npm/node_modules/@earendil-works/pi-ai/dist/utils/overflow.js`) | Unpatched |
+| `agent-session.js` | Global pi-coding-agent (`~/.nvm/.../pi-coding-agent/dist/core/agent-session.js`) | Unpatched |
+
+**Note on structure change**: The agent-local pi-coding-agent is now in a hashed directory (`.pi-coding-agent-QhIbQT86`) instead of the plain `pi-coding-agent` name. The global pi-coding-agent lives under nvm (`~/.nvm/versions/node/v25.9.0/lib/node_modules/`). The agent-local `agent-session.js` exists only as a `.map` file — the actual code resolves from the global install.
+
+**Backups**: Saved to `~/.pi/agent/pi-patches-backups/20260728/`
+
+**gentleman-install.md updated**: Patch script now uses `find` with glob patterns to handle hashed directories and the global nvm location.
+
 ## Decisions Made (2026-07-26 — De-gentle-pi)
 
 ### gentle-pi ecosystem removed

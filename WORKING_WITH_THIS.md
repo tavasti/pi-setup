@@ -10,17 +10,4 @@ You are not supposed to make git commits unless explicitly requested.
 
 Use test_pi.py you have made to verify that your installation is properly done and successfull.
 
-## Open Investigations (2026-07-26)
-
-Context: Qwen3.6-27B, 85k context. Questioning whether gentle-pi helps or hurts.
-
-Details per topic, these all are now done:
-
-- Topic A (dependency audit): `tmp/investigation-topic-a.md` → output `tmp/gentle-pi-audit.md`
-- Topic B (fork feasibility): `tmp/investigation-topic-b.md` → output `tmp/fork-analysis.md`
-- Topic C (config testing): `tmp/investigation-topic-c.md` → output `tmp/config-testing.md`
-
-And in B, work resulted also tmp/sdd-replacement-analysis.md
-
-Now it is time to read all those analysis, and think what we should actually do. 
 
