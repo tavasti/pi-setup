@@ -246,8 +246,33 @@ test -d ~/.pi/agent/memory && echo "OK: memory directory exists" || echo "NOT YE
     }
     ```
         
-    **Why 25000:** Pi checks compaction AFTER model responses. Tool results added after the check can push context well past the threshold. With contextWindow 84500 and reserveTokens 25000, compaction fires at 59500 — safe margin. Known Pi bug: `isContextOverflow` doesn't recognize `stopReason: "length"` with `output > 0` as overflow, so even when it happens Pi compacts but doesn't auto-continue.
-    
+**Why 25000:** Pi checks compaction AFTER model responses. Tool results added after the check can push context well past the threshold. With contextWindow 84500 and reserveTokens 25000, compaction fires at 59500 — safe margin.
+
+### Local Patch: `isContextOverflow` bug fix (GitHub #7020)
+
+    Pi's `isContextOverflow` doesn't detect overflow when `stopReason: "length"` has `output > 0`. [Issue #7020](https://github.com/earendil-works/pi/issues/7020) is open. Apply this patch and re-apply after each `pi update`:
+
+    ```bash
+    # Find the actual paths (may vary by pi install location)
+    OVERFLOW_JS=$(find ~/.pi/agent/npm/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/utils/overflow.js 2>/dev/null)
+    AGENT_JS=$(find ~/.pi/agent/npm/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js 2>/dev/null)
+
+    # Patch 1: overflow.js — remove output===0 check, lower threshold
+    # In isContextOverflow Case 3, replace:
+    #   if (contextWindow && message.stopReason === "length" && message.usage.output === 0) {
+    #       if (inputTokens >= contextWindow * 0.99) {
+    # With:
+    #   if (contextWindow && message.stopReason === "length") {
+    #       if (inputTokens >= contextWindow * 0.90) {
+
+    # Patch 2: agent-session.js — threshold path willRetry
+    # In _checkCompaction, replace:
+    #   return await this._runAutoCompaction("threshold", false);
+    # With:
+    #   const willRetry = assistantMessage.stopReason === "length";
+    #   return await this._runAutoCompaction("threshold", willRetry);
+    ```
+
     ## Troubleshooting
 
 **Cannot find module .../pi-ai/dist/index.js/compat** — pi too old. Run `pi update` and restart.

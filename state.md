@@ -5,6 +5,41 @@
 We are reviewing and improving the Pi agent setup defined in:
 
 - `install.md` — headless Pi installation guide
+- `gentleman-install.md` — experimental gentle-pi setup
+
+## Decisions Made (2026-07-26 — De-gentle-pi)
+
+### gentle-pi ecosystem removed
+
+**Context:** Qwen3.6-27B, 85k context. gentle-pi injects ~19KB of prompt every turn (~22% of context window). On a local model, this is significant overhead.
+
+**Investigations completed:**
+
+- Topic A (dependency audit): `tmp/gentle-pi-audit.md` — identified 5 packages to drop, 11 to keep
+- Topic B (fork feasibility): `tmp/fork-analysis.md` — recommended against forking; delete unused skills/agents at install time instead
+- Topic C (config testing): `tmp/config-testing.md` — supervisor-worker RPC architecture proposed but skipped for now
+- SDD replacement: `tmp/sdd-replacement-analysis.md` — pi-sdd-kit is lighter (~966 lines markdown vs 5882 lines TS)
+
+**Packages removed:**
+
+- `gentle-pi` — core orchestrator, ~19KB prompt bloat
+- `gentle-engram` — memory tools depend on gentle-pi orchestrator to be useful
+- `pi-mcp-adapter` — MCP gateway, no longer needed
+- Engram binary (`~/go/bin/engram`) — backing binary for gentle-engram
+
+**Packages kept:**
+
+- `pi-blackhole` — retained for compaction (VCC summaries) and observational memory
+- `pi-btw` — side conversation channel, user requested to keep
+- All other standalone packages: pi-ai, pi-web-access, pi-loop-police, pi-capitals-context, pi-session-logger, pi-subagents-j0k3r, pi-intercom, pi-lens, rpiv-todo, rpiv-ask-user-question, pi-model-aware-compaction
+
+**Package added:**
+
+- `@felipefontoura/pi-sdd-kit` — SDD replacement (skills-only, manual phase triggering, EARS requirements, .status gating)
+
+**Memory decision:** pi-blackhole retained for memory/compaction. gentle-engram dropped because it needs gentle-pi orchestrator prompting to actually save observations. pi-blackhole's observational memory (observer/reflector/dropper) works independently.
+
+**gentleman-install.md updated** to reflect new target state.
 
 ## Decisions Made (2026-07-09 — summarize.ts Removed)
 
@@ -469,6 +504,21 @@ Increasing `reserveTokens` moves the compaction threshold earlier, preventing th
 ### Notes for future Pi updates
 
 This fix must be re-applied after every `pi update` because it modifies files in `node_modules`. Track Pi GitHub #7020 for the upstream fix.
+
+## Decisions Made (2026-07-12 — gentle-pi Spanish Patch Re-applied)
+
+### gentle-pi patched after `pi update` + `gentle-pi` update
+
+**Problem**: After `pi update` and gentle-pi package update, Pi was responding in Spanish (Rioplatense voseo) when the user writes in Spanish. The user wants responses in the same language as the input, without forced Spanish persona.
+
+**What was patched** — 4 files in `~/.pi/agent/npm/node_modules/gentle-pi/`:
+
+1. **`extensions/gentle-ai.ts`** — GENTLEMAN_PERSONA_PROMPT: removed "When the user writes Spanish, answer in natural Rioplatense Spanish with voseo." Replaced with "Always respond in the same language the user writes in." Same for NEUTRAL_PERSONA_PROMPT. `languageBoundary` ternary replaced with simple string.
+2. **`assets/orchestrator.md`** — Removed "Spanish variant" reference, replaced Spanish comment examples with generic "Match the language of the thread or issue."
+3. **`assets/orchestrator-delegation.md`** — Removed "even when the user speaks Spanish" phrase, replaced Spanish subagent instruction with generic non-English version.
+4. **`skills/comment-writer/SKILL.md`** — Removed Spanish comment examples, replaced with "match the language of the issue or thread."
+
+**Note**: All four files get overwritten on `pi update`. Re-apply after each update. Documented in `gentleman-install.md` section "Remove Spanish language responses."
 
 ## Decisions Pending
 
