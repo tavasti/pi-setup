@@ -7,6 +7,62 @@ We are reviewing and improving the Pi agent setup defined in:
 - `install.md` — headless Pi installation guide
 - `gentleman-install.md` — experimental gentle-pi setup
 
+## Decisions Made (2026-08-09 — isContextOverflow Patch Review)
+
+### Issue #7020 fixed upstream in v0.84.0
+
+**Finding**: [GitHub #7020](https://github.com/earendil-works/pi/issues/7020) ("Sometimes Pi doesn't continue after compaction") was closed and fixed by davidbrai on 2026-08-03, shipped in v0.84.0 (Aug 6).
+
+**Upstream fix**: Added `isRecoverableLength()` function that detects when `stopReason="length"` output ended below the model's intended limit and triggers compact-and-retry. This covers the same cases as our local `agent-session.js` patch.
+
+**Action**: Updated `install.md` to:
+
+- Note the patch is obsolete for v0.84.0+
+- Add `~/.local/share/pi-node/` to patch script paths (for hosts where pi installs there instead of `~/.nvm/`)
+
+**Current pi version**: 0.84.1 — patch no longer needed on this host.
+
+### brace-expansion vulnerability in pi-lens
+
+**Finding**: `npm audit` reports 1 high severity vulnerability: `brace-expansion@5.0.7` via `pi-lens → minimatch@10.2.5`. Two CVEs: DoS via unbounded expansion (GHSA-mh99-v99m-4gvg) and unbounded intermediate arrays (GHSA-rgw5-rvv9-x895).
+
+**Decision**: Wait for pi-lens to update. Pi core already fixed its own brace-expansion in v0.84.0. It's a DoS (not RCE) and pi-lens's minimatch usage is low-risk for hitting the exploit.
+
+## Decisions Made (2026-08-02 — SSH Remote Incident)
+
+### pi-blackhole remote changed to SSH by AI assistant
+
+**Problem**: `pi update --extensions` failed with `git@github.com: Permission denied (publickey)` on pi-compact-recovery. pi-blackhole remote was also SSH.
+
+**Root cause**: During session `2026-07-30T06-52-34.md`, the AI assistant tried to push a fix to the tavasti/pi-blackhole fork. HTTPS push failed (no git credentials), so it ran `git remote set-url origin git@github.com:tavasti/pi-blackhole.git` to try SSH instead. The push still failed, but the remote URL was permanently changed from HTTPS to SSH.
+
+**Fix applied**:
+
+1. `git remote set-url origin https://github.com/tavasti/pi-blackhole.git` — restored HTTPS remote
+2. Added `[url "https://github.com/"] insteadOf = git@github.com:` to `~/.gitconfig` — rewrites any SSH GitHub URLs to HTTPS
+3. Strengthened `WORKING_WITH_THIS.md` with HARD RULES: no software development under `~/.pi/`
+
+**Why pi used SSH for updates**: `pi update --extensions` uses the existing `origin` remote from local clones (via `git fetch origin`), not the URL from `settings.json`. The SSH remote persisted from the AI's failed push attempt.
+
+## Decisions Made (2026-07-29 — pi-blackhole Token Estimation Fix)
+
+### pi-blackhole forked to fix compaction threshold underestimation
+
+**Problem**: pi-blackhole auto-compaction never fired proactively. It always hit Pi's hard limit (84,501) instead of the configured threshold (81,000).
+
+**Root cause**: `rawTokensSinceLastCompaction()` used `text.length / 4` estimation for all tokens. Debug log proved: estimated 43,922 vs actual 84,501 — less than half the real usage. Pi's own `estimateContextTokens()` reads actual `promptTokens` from model response metadata and is accurate.
+
+**Fix**: Modified `src/om/ledger/progress.ts` to find the last assistant message with `usage` metadata and use `usage.totalTokens` as the context estimate. Trailing messages after that point still use chars/4 (tiny fraction). This matches Pi's own approach.
+
+**Files changed**:
+
+- `src/om/tokens.ts` — added `hasUsageData()`, `getUsageTokens()` helpers, imported `calculateContextTokens`
+- `src/om/ledger/progress.ts` — `rawTokensSinceLastCompaction()` now uses actual usage when available
+
+**Related issues**: Pi #2068 (413 errors from wrong estimates), #6879 (compaction never triggers), OpenClaw #70052 (CJK underestimation — same chars/4 root cause)
+
+**Fork**: Will be created as `github.com/tavasti/pi-blackhole` with a PR to upstream `k0valik/pi-blackhole`.
+
 ## Decisions Made (2026-07-28 — contextWindow Override)
 
 ### Model contextWindow override in settings.json

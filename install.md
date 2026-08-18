@@ -24,6 +24,9 @@ pi uninstall npm:pi-mcp-adapter
 
 # Old loop-police replaced by fork
 pi uninstall git:github.com/sebaxzero/pi-loop-police.git
+
+# Old model-aware compaction replaced by pi-compact-trigger
+pi uninstall npm:pi-model-aware-compaction
 ```
 
 Also remove them from `~/.pi/agent/settings.json` if still listed:
@@ -36,6 +39,7 @@ Also remove them from `~/.pi/agent/settings.json` if still listed:
 - `npm:gentle-engram`
 - `npm:pi-mcp-adapter`
 - `git:github.com/sebaxzero/pi-loop-police.git`
+- `npm:pi-model-aware-compaction`
 
 ### Remove db0 (replaced by pi-memory, now replaced by pi-blackhole memory)
 
@@ -108,8 +112,8 @@ pi install git:github.com/tavasti/pi-capitals-context.git
 
 # Loop detection and compaction
 pi install git:github.com/tavasti/pi-loop-police.git
-pi install git:github.com/k0valik/pi-blackhole.git
-pi install npm:pi-model-aware-compaction
+pi install npm:pi-blackhole
+pi install git:github.com/tavasti/pi-compact-trigger
 pi install git:github.com/tavasti/pi-compact-recovery.git
 
 # Subagents and collaboration
@@ -137,43 +141,33 @@ Pi's built-in compaction must remain ENABLED (`compaction.enabled = true`). pi-b
 
 **How it works:** Pi's compaction triggers at its own threshold → fires `session_before_compact` → blackhole's hook intercepts → produces structured vcc summary + OM injection → returns as the compaction result. Blackhole is the engine, Pi's compaction is the trigger.
 
-### Model-aware compaction thresholds
+### Headroom-based compaction (pi-compact-trigger)
 
-Blackhole's `compactAfterTokens` is a single static number — it can't adapt when you switch between models with different context windows. `pi-model-aware-compaction` solves this: percentage-based thresholds per model, with wildcard patterns.
+Blackhole's `compactAfterTokens` is a single static number — it can't adapt when you switch between models with different context windows. `pi-compact-trigger` solves this: fixed headroom buffer (default 20k tokens) that scales automatically across all models.
 
-**Install:** Already installed above. Create config:
+**Concept:** `compact when: usedTokens > contextWindow - headroomTokens`
 
-```bash
-cp ~/.pi/agent/npm/node_modules/pi-model-aware-compaction/extensions/model-aware-compaction/config.json.example \
-   ~/.pi/agent/npm/node_modules/pi-model-aware-compaction/extensions/model-aware-compaction/config.json
-```
+| Model | Context | Headroom | Fires At |
+| --- | --- | --- | --- |
+| Qwen3.6-27B-Q8 | 84,500 | 20,000 | 64,500 |
+| Qwen3.5-122B | 120,000 | 20,000 | 100,000 |
+| North-Mini-Code | 319,000 | 20,000 | 299,000 |
 
-**Edit `config.json`** — adjust thresholds per model (percentage of context used before compaction triggers):
+**Edit `~/.pi/agent/git/github.com/tavasti/pi-compact-trigger/extensions/compact-trigger/config.json`** — adjust headroom:
 
 ```json
 {
-  "global": 70,
+  "headroomTokens": 20000,
   "models": {
-    "Qwen3.6-27B-Q8*": 65,
-    "Qwen3.6-27B-default": 70,
-    "Qwen3.6-27B-coder": 70,
-    "Qwen3.5-122B-default": 70,
-    "Qwen3.5-122B-coder": 70,
-    "gemma-4-31B*": 70,
-    "Qwen3.6-35B-default": 75,
-    "Qwen3.6-35B-creative": 75,
-    "Qwen3.6-35B-coder": 80,
-    "Qwen3.6-35B-longctx": 80,
-    "Qwen3.5-122B-longctx": 80,
-    "gemma-4-12b*": 80,
-    "Ornith-1.0-35B*": 80,
-    "unsloth/*": 80,
-    "Qwen/Qwen3-4B*": 80
+    "Qwen3.6-27B-Q8*": 25000
   }
 }
 ```
 
-**Set `reserveTokens`** in `~/.pi/agent/settings.json` to provide enough buffer for tool results + system overhead between compaction checks. Value of 25000 prevents `stopReason: "length"` (model runs out of output space) which happens when context fills too close to the window before compaction fires:
+- `headroomTokens`: default buffer for all models
+- `models`: per-model overrides (glob patterns with `*` supported)
+
+**Set `reserveTokens`** in `~/.pi/agent/settings.json` to provide enough buffer for tool results + system overhead between compaction checks:
 
 ```json
 "compaction": {
@@ -183,7 +177,7 @@ cp ~/.pi/agent/npm/node_modules/pi-model-aware-compaction/extensions/model-aware
 }
 ```
 
-**Why 25000:** Pi checks compaction AFTER model responses. Tool results added after the check can push context well past the threshold. With contextWindow 84500 and reserveTokens 25000, compaction fires at 59500 — safe margin.
+**Stats:** After compaction, the footer shows `compact: Nx, max ... / avg ... of ...`. Stats are per-session, stored in `/tmp/pi-compact-trigger-<sessionId>.json`.
 
 ### Model contextWindow override (workaround for Pi bug)
 
@@ -223,37 +217,7 @@ Pi does not read `contextWindow` from `~/.pi/agent/models.json` when building th
 
 If you add or remove models from `models.json`, update this section accordingly. Values must match the `contextWindow` in `~/.pi/agent/models.json`.
 
-### Local Patch: `isContextOverflow` bug fix (GitHub #7020)
-
-Pi's `isContextOverflow` doesn't detect overflow when `stopReason: "length"` has `output > 0`. [Issue #7020](https://github.com/earendil-works/pi/issues/7020) is open. Apply this patch and re-apply after each `pi update`:
-
-```bash
-# Back up originals
-BACKUP_DIR=~/.pi/agent/pi-patches-backups/$(date +%Y%m%d)
-mkdir -p "$BACKUP_DIR"
-
-# overflow.js exists in 3 locations — patch all of them
-for f in \
-  $(find /home/$USER/.nvm/versions/node/*/lib/node_modules/@earendil-works/pi-coding-agent/node_modules/@earendil-works/pi-ai/dist/utils/overflow.js 2>/dev/null) \
-  $(find ~/.pi/agent/npm/node_modules/@earendil-works/.pi-coding-agent-*/node_modules/@earendil-works/pi-ai/dist/utils/overflow.js 2>/dev/null) \
-  ~/.pi/agent/npm/node_modules/@earendil-works/pi-ai/dist/utils/overflow.js; do
-  [ -f "$f" ] || continue
-  cp "$f" "$BACKUP_DIR/$(basename $(dirname $(dirname $(dirname $f))))-overflow.js.bak"
-  sed -i 's/message.stopReason === "length" && message.usage.output === 0/message.stopReason === "length"/g' "$f"
-  sed -i 's/contextWindow \* 0.99/contextWindow * 0.90/g' "$f"
-done
-
-# agent-session.js — only in the global pi-coding-agent
-AGENT_JS=$(find /home/$USER/.nvm/versions/node/*/lib/node_modules/@earendil-works/pi-coding-agent/dist/core/agent-session.js 2>/dev/null)
-if [ -f "$AGENT_JS" ]; then
-  cp "$AGENT_JS" "$BACKUP_DIR/agent-session.js.bak"
-  sed -i 's/return await this\._runAutoCompaction("threshold", false);/const willRetry = assistantMessage.stopReason === "length";\n            return await this._runAutoCompaction("threshold", willRetry);/' "$AGENT_JS"
-fi
-```
-
-See `state.md` section "Decisions Made (2026-07-25)" for full details and backup locations.
-
-**How it works:** model-aware-compaction decides WHEN compaction starts (percentage-based); blackhole decides WHAT summary gets written (via `session_before_compact`). They are compatible and complementary.
+**How it works:** pi-compact-trigger decides WHEN compaction starts (headroom-based); blackhole decides WHAT summary gets written (via `session_before_compact`). They are compatible and complementary.
 
 ## Create Files
 
@@ -267,14 +231,14 @@ See `state.md` section "Decisions Made (2026-07-25)" for full details and backup
 
 ### `~/.pi/agent/pi-blackhole/pi-blackhole-config.json`
 
-Note: `compactAfterTokens` is overridden by `pi-model-aware-compaction` when installed (percentage-based thresholds per model). Blackhole config still needs the key but model-aware-compaction controls the actual trigger.
+Note: `compactAfterTokens` is overridden by `pi-compact-trigger` when installed (headroom-based thresholds). Set blackhole's `compactAfterTokens` high (e.g. 999999) if you want only pi-compact-trigger to control compaction timing.
 
 ```json
 {
   "compaction": "auto",
   "compactionEngine": "blackhole",
   "tailBehavior": "minimal",
-  "compactAfterTokens": 81000,
+  "compactAfterTokens": 999999,
   "memory": true,
   "observeAfterTokens": 15000,
   "reflectAfterTokens": 25000,
@@ -330,7 +294,7 @@ Expected packages (in order — **pi-ai must be first**):
 ```
 npm:@earendil-works/pi-ai
 npm:pi-web-access
-git:github.com/k0valik/pi-blackhole.git
+npm:pi-blackhole (upstream k0valik/pi-blackhole v0.4.5)
 git:github.com/tavasti/pi-loop-police.git
 git:github.com/tavasti/pi-capitals-context.git
 git:github.com/tavasti/pi-session-logger
@@ -340,7 +304,7 @@ npm:pi-lens
 npm:@juicesharp/rpiv-todo
 npm:@juicesharp/rpiv-ask-user-question
 npm:pi-btw
-npm:pi-model-aware-compaction
+git:github.com/tavasti/pi-compact-trigger
 npm:@felipefontoura/pi-sdd-kit
 git:github.com/tavasti/pi-compact-recovery.git
 ```
@@ -381,13 +345,13 @@ Expected: `19` (one entry per model in `models.json`). If `null` or `0`, the con
 
 **Cannot find module .../pi-ai/dist/index.js/compat** — pi too old. Run `pi update` and restart.
 
-**Cannot find module @earendil-works/pi-ai** — install pi-ai first, then the affected packages. If pi won't start, temporarily remove `npm:pi-web-access` and `git:github.com/k0valik/pi-blackhole` from `~/.pi/agent/settings.json`, install pi-ai, then re-add them.
+**Cannot find module @earendil-works/pi-ai** — install pi-ai first, then the affected packages. If pi won't start, temporarily remove `npm:pi-web-access` and `npm:pi-blackhole` from `~/.pi/agent/settings.json`, install pi-ai, then re-add them.
 
 **Web search not working** — check `~/.pi/web-search.json` has `workflow: "none"`.
 
 **SDD skills not loading** — check `.atl/skill-registry.md` exists in your project, or manually load skills via the agent.
 
-**Compaction not working** — verify pi-blackhole config exists and Pi's native compaction is enabled.
+**Compaction not working** — verify pi-blackhole config exists, Pi's native compaction is enabled, and pi-compact-trigger config.json is in place.
 
 ## Reference
 
@@ -450,14 +414,14 @@ Key changes from defaults: FILE_READ_LIMIT 4→30, SEARCH_EXPAND_LIMIT 3→8, ST
 
 ### pi-blackhole Config
 
-Note: `compactAfterTokens` is overridden by `pi-model-aware-compaction` when installed (percentage-based thresholds per model). Blackhole config still needs the key but model-aware-compaction controls the actual trigger.
+Note: `compactAfterTokens` is overridden by `pi-compact-trigger` when installed (headroom-based thresholds). Set blackhole's `compactAfterTokens` high (e.g. 999999) if you want only pi-compact-trigger to control compaction timing.
 
 ```json
 {
   "compaction": "auto",
   "compactionEngine": "blackhole",
   "tailBehavior": "minimal",
-  "compactAfterTokens": 81000,
+  "compactAfterTokens": 999999,
   "memory": true,
   "observeAfterTokens": 15000,
   "reflectAfterTokens": 25000,
