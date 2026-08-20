@@ -25,8 +25,11 @@ pi uninstall npm:pi-mcp-adapter
 # Old loop-police replaced by fork
 pi uninstall git:github.com/sebaxzero/pi-loop-police.git
 
-# Old model-aware compaction replaced by pi-compact-trigger
+# Old model-aware compaction replaced by pi-compact-meter
 pi uninstall npm:pi-model-aware-compaction
+
+# pi-compact-trigger replaced by pi-compact-meter (Pi's reserveTokens handles triggering)
+pi uninstall git:github.com/tavasti/pi-compact-trigger
 ```
 
 Also remove them from `~/.pi/agent/settings.json` if still listed:
@@ -40,6 +43,7 @@ Also remove them from `~/.pi/agent/settings.json` if still listed:
 - `npm:pi-mcp-adapter`
 - `git:github.com/sebaxzero/pi-loop-police.git`
 - `npm:pi-model-aware-compaction`
+- `git:github.com/tavasti/pi-compact-trigger`
 
 ### Remove db0 (replaced by pi-memory, now replaced by pi-blackhole memory)
 
@@ -113,7 +117,7 @@ pi install git:github.com/tavasti/pi-capitals-context.git
 # Loop detection and compaction
 pi install git:github.com/tavasti/pi-loop-police.git
 pi install npm:pi-blackhole
-pi install git:github.com/tavasti/pi-compact-trigger
+pi install git:github.com/tavasti/pi-compact-meter
 pi install git:github.com/tavasti/pi-compact-recovery.git
 
 # Subagents and collaboration
@@ -141,33 +145,14 @@ Pi's built-in compaction must remain ENABLED (`compaction.enabled = true`). pi-b
 
 **How it works:** Pi's compaction triggers at its own threshold → fires `session_before_compact` → blackhole's hook intercepts → produces structured vcc summary + OM injection → returns as the compaction result. Blackhole is the engine, Pi's compaction is the trigger.
 
-### Headroom-based compaction (pi-compact-trigger)
+### Compaction statistics (pi-compact-meter)
 
-Blackhole's `compactAfterTokens` is a single static number — it can't adapt when you switch between models with different context windows. `pi-compact-trigger` solves this: fixed headroom buffer (default 20k tokens) that scales automatically across all models.
+Pi's built-in `reserveTokens` in `settings.json` handles headroom-based compaction:
+`shouldCompact = contextTokens > contextWindow - reserveTokens`
 
-**Concept:** `compact when: usedTokens > contextWindow - headroomTokens`
+`pi-compact-meter` is a lightweight stats reporter — it records compaction events and shows a footer summary.
 
-| Model | Context | Headroom | Fires At |
-| --- | --- | --- | --- |
-| Qwen3.6-27B-Q8 | 84,500 | 20,000 | 64,500 |
-| Qwen3.5-122B | 120,000 | 20,000 | 100,000 |
-| North-Mini-Code | 319,000 | 20,000 | 299,000 |
-
-**Edit `~/.pi/agent/git/github.com/tavasti/pi-compact-trigger/extensions/compact-trigger/config.json`** — adjust headroom:
-
-```json
-{
-  "headroomTokens": 20000,
-  "models": {
-    "Qwen3.6-27B-Q8*": 25000
-  }
-}
-```
-
-- `headroomTokens`: default buffer for all models
-- `models`: per-model overrides (glob patterns with `*` supported)
-
-**Set `reserveTokens`** in `~/.pi/agent/settings.json` to provide enough buffer for tool results + system overhead between compaction checks:
+**Set `reserveTokens`** in `~/.pi/agent/settings.json` to control when compaction fires:
 
 ```json
 "compaction": {
@@ -177,7 +162,7 @@ Blackhole's `compactAfterTokens` is a single static number — it can't adapt wh
 }
 ```
 
-**Stats:** After compaction, the footer shows `compact: Nx, max ... / avg ... of ...`. Stats are per-session, stored in `/tmp/pi-compact-trigger-<sessionId>.json`.
+**Stats:** After compaction, the footer shows `compact: Nx, max ... / avg ... of ...`. Stats are per-session, stored in `/tmp/pi-compact-meter-<sessionId>.json`.
 
 ### Model contextWindow override (workaround for Pi bug)
 
@@ -217,7 +202,7 @@ Pi does not read `contextWindow` from `~/.pi/agent/models.json` when building th
 
 If you add or remove models from `models.json`, update this section accordingly. Values must match the `contextWindow` in `~/.pi/agent/models.json`.
 
-**How it works:** pi-compact-trigger decides WHEN compaction starts (headroom-based); blackhole decides WHAT summary gets written (via `session_before_compact`). They are compatible and complementary.
+**How it works:** Pi's `reserveTokens` controls WHEN compaction starts; blackhole decides WHAT summary gets written (via `session_before_compact`). pi-compact-meter just reports stats.
 
 ## Create Files
 
@@ -231,7 +216,7 @@ If you add or remove models from `models.json`, update this section accordingly.
 
 ### `~/.pi/agent/pi-blackhole/pi-blackhole-config.json`
 
-Note: `compactAfterTokens` is overridden by `pi-compact-trigger` when installed (headroom-based thresholds). Set blackhole's `compactAfterTokens` high (e.g. 999999) if you want only pi-compact-trigger to control compaction timing.
+Note: Pi's `reserveTokens` in `settings.json` controls compaction timing. Set blackhole's `compactAfterTokens` high (e.g. 999999) so Pi's native `reserveTokens` is the only trigger.
 
 ```json
 {
@@ -304,7 +289,7 @@ npm:pi-lens
 npm:@juicesharp/rpiv-todo
 npm:@juicesharp/rpiv-ask-user-question
 npm:pi-btw
-git:github.com/tavasti/pi-compact-trigger
+git:github.com/tavasti/pi-compact-meter
 npm:@felipefontoura/pi-sdd-kit
 git:github.com/tavasti/pi-compact-recovery.git
 ```
@@ -351,7 +336,7 @@ Expected: `19` (one entry per model in `models.json`). If `null` or `0`, the con
 
 **SDD skills not loading** — check `.atl/skill-registry.md` exists in your project, or manually load skills via the agent.
 
-**Compaction not working** — verify pi-blackhole config exists, Pi's native compaction is enabled, and pi-compact-trigger config.json is in place.
+**Compaction not working** — verify pi-blackhole config exists, Pi's native compaction is enabled, and `reserveTokens` is set in settings.json.
 
 ## Reference
 
@@ -414,7 +399,7 @@ Key changes from defaults: FILE_READ_LIMIT 4→30, SEARCH_EXPAND_LIMIT 3→8, ST
 
 ### pi-blackhole Config
 
-Note: `compactAfterTokens` is overridden by `pi-compact-trigger` when installed (headroom-based thresholds). Set blackhole's `compactAfterTokens` high (e.g. 999999) if you want only pi-compact-trigger to control compaction timing.
+Note: Pi's `reserveTokens` in `settings.json` controls compaction timing. Set blackhole's `compactAfterTokens` high (e.g. 999999) so Pi's native `reserveTokens` is the only trigger.
 
 ```json
 {

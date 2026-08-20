@@ -20,7 +20,9 @@ Usage:
 Requires: pi installed and accessible on PATH.
 """
 
+import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -81,10 +83,11 @@ class TestRun:
 class PiRpcClient:
     """Client for pi --mode rpc JSON protocol (from benchmark.py)."""
 
-    def __init__(self, work_dir: Path, session_dir: Path, name: str = "test"):
+    def __init__(self, work_dir: Path, session_dir: Path, name: str = "test", config_dir: Optional[Path] = None):
         self.work_dir = work_dir
         self.session_dir = session_dir
         self.name = name
+        self.config_dir = config_dir
         self.proc: Optional[subprocess.Popen] = None
         self.output_text = ""
         self.turns = 0
@@ -117,10 +120,16 @@ class PiRpcClient:
         cmd = [
             "pi", "--mode", "rpc",
             "--no-session",
-            "--session-dir", str(self.session_dir),
             "--name", self.name,
             "-a",
         ]
+        env = os.environ.copy()
+        # Unset inherited session vars so worker gets its own session
+        for key in ("PI_SESSION_FILE", "PI_SESSION_ID", "PI_INTERCOM_SESSION_ID"):
+            env.pop(key, None)
+        if self.config_dir is not None:
+            env["PI_CODING_AGENT_DIR"] = str(self.config_dir)
+            log(f"  Using PI_CODING_AGENT_DIR={self.config_dir}")
         self.proc = subprocess.Popen(
             cmd,
             stdin=subprocess.PIPE,
@@ -129,6 +138,7 @@ class PiRpcClient:
             text=True,
             cwd=str(self.work_dir),
             bufsize=1,
+            env=env,
         )
         self._running = True
         self._stdout_thread = threading.Thread(target=self._read_stdout, daemon=True)
@@ -140,7 +150,8 @@ class PiRpcClient:
         self._running = False
         if self.proc:
             try:
-                self.proc.stdin.close()
+                if self.proc.stdin:
+                    self.proc.stdin.close()
                 self.proc.terminate()
                 try:
                     self.proc.wait(timeout=5)
@@ -158,7 +169,7 @@ class PiRpcClient:
         cmd["id"] = str(self._request_id)
         line = json.dumps(cmd) + "\n"
 
-        if not self.proc or self.proc.stdin.closed:
+        if not self.proc or not self.proc.stdin or self.proc.stdin.closed:
             raise RuntimeError("Process not running")
 
         self.proc.stdin.write(line)
@@ -499,14 +510,24 @@ def test_memory_tools(client: PiRpcClient) -> TestResult:
 # ── Main runner ──────────────────────────────────────────────────────────────
 
 def main():
+    parser = argparse.ArgumentParser(description="Pi installation test")
+    parser.add_argument("--config-dir", type=Path, default=None,
+                        help="PI_CODING_AGENT_DIR to use (isolated config)")
+    args = parser.parse_args()
+
     log("Pi Installation Test")
     log(f"Model: {PROVIDER}/{MODEL_ID}")
     log(f"Work dir: {WORK_DIR}")
+    if args.config_dir:
+        log(f"Config dir: {args.config_dir}")
     log()
 
     # Setup
     WORK_DIR.mkdir(parents=True, exist_ok=True)
-    session_dir = WORK_DIR / "session"
+    if args.config_dir:
+        session_dir = args.config_dir / "sessions"
+    else:
+        session_dir = WORK_DIR / "session"
     session_dir.mkdir(parents=True, exist_ok=True)
 
     run = TestRun(
@@ -518,6 +539,7 @@ def main():
         work_dir=WORK_DIR,
         session_dir=session_dir,
         name="pi-test",
+        config_dir=args.config_dir,
     )
 
     # Tests to run (in order)
@@ -536,7 +558,8 @@ def main():
         time.sleep(5)  # Wait for pi to initialize
 
         for i, test_fn in enumerate(tests, 1):
-            log(f"\nTest {i}/{len(tests)}: {test_fn.__doc__.strip().split(chr(10))[0]}")
+            test_name = (test_fn.__doc__ or "").strip().split(chr(10))[0]
+            log(f"\nTest {i}/{len(tests)}: {test_name}")
             try:
                 result = test_fn(client)
                 run.tests.append(result)
@@ -548,7 +571,7 @@ def main():
                     log(f"  Error: {result.error}")
             except Exception as e:
                 result = TestResult(
-                    name=test_fn.__doc__.strip().split(chr(10))[0],
+                    name=test_name,
                     error=f"Exception: {e}",
                     duration=0,
                 )
