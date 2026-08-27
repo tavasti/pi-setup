@@ -30,6 +30,10 @@ pi uninstall npm:pi-model-aware-compaction
 
 # pi-compact-trigger replaced by pi-compact-meter (Pi's reserveTokens handles triggering)
 pi uninstall git:github.com/tavasti/pi-compact-trigger
+
+# pi-session-logger removed — redundant with Pi's built-in session logs (.jsonl)
+# Pi's logs are more complete (no truncation) and live outside project root
+pi uninstall git:github.com/tavasti/pi-session-logger
 ```
 
 Also remove them from `~/.pi/agent/settings.json` if still listed:
@@ -44,6 +48,7 @@ Also remove them from `~/.pi/agent/settings.json` if still listed:
 - `git:github.com/sebaxzero/pi-loop-police.git`
 - `npm:pi-model-aware-compaction`
 - `git:github.com/tavasti/pi-compact-trigger`
+- `git:github.com/tavasti/pi-session-logger`
 
 ### Remove db0 (replaced by pi-memory, now replaced by pi-blackhole memory)
 
@@ -133,9 +138,48 @@ pi install npm:@juicesharp/rpiv-todo
 pi install npm:@juicesharp/rpiv-ask-user-question
 pi install npm:pi-btw
 
-# Session logging
-pi install git:github.com/tavasti/pi-session-logger
+# MCP bridge (required for MemoryWiki)
+pi install npm:pi-mcp-extension
 ```
+
+## Install MemoryWiki (Cross-Session Memory)
+
+MemoryWiki provides project-scoped and global memory via MCP, complementing pi-blackhole's in-session observational memory. Blackhole captures decisions during a session; MemoryWiki persists them across sessions.
+
+Requires `pipx` (install with your package manager if missing).
+
+```bash
+# Install MemoryWiki — the [mcp] extra is REQUIRED, omitting it breaks the MCP server
+# This is the ONLY correct syntax — do not split the quotes or move [mcp]
+pipx install "memorywiki[mcp] @ git+https://github.com/MemoryWiki/MemoryWiki.git@main"
+
+# Verify the MCP server binary was installed
+pipx list | grep memorywiki
+which memorywiki-mcp
+
+# Create memory root directories
+mkdir -p ~/.agent_memory/project
+mkdir -p ~/.agent_memory/global
+```
+
+**CRITICAL: The `[mcp]` extra must be included.** Without it, the `memorywiki-mcp` binary is not installed and pi-mcp-extension cannot spawn the server. Tools like `mcp_memorywiki_memory_recall` will not appear.
+
+**If MemoryWiki was installed without `[mcp]`:** Reinstall with the correct command:
+
+```bash
+pipx uninstall memorywiki
+pipx install "memorywiki[mcp] @ git+https://github.com/MemoryWiki/MemoryWiki.git@main"
+```
+
+**Why pipx?** MemoryWiki is a Python package with CLI tools. pipx isolates it in its own virtual environment, avoiding conflicts with system Python. The MCP server binary is `memorywiki-mcp`.
+
+**How it works:** pi-mcp-extension reads `~/.pi/agent/mcp.json` and spawns the MemoryWiki MCP server via stdio. Tools appear as `mcp_memorywiki_memory_*` (e.g., `mcp_memorywiki_memory_search`, `mcp_memorywiki_memory_write`).
+
+**Writes enabled by default:** Two env vars in mcp.json control writes:
+
+- `MEMORY_MCP_WRITE_ENABLED=true` — allows writing project-scoped memories
+- `MEMORY_GLOBAL_WRITE_ENABLED=true` — allows writing global memories (shared across projects)
+Both are enabled. Remove them to restrict writes.
 
 ## Post-Install Customizations
 
@@ -266,6 +310,43 @@ cp $(find ~/.nvm/versions/node/*/lib/node_modules/@earendil-works/pi-coding-agen
    ~/.pi/agent/extensions/permission-gate.ts
 ```
 
+### `~/.pi/agent/mcp.json` — MemoryWiki MCP server
+
+Replace `PI_PIPX_PYTHON` with the actual path from `pipx inspect memorywiki | grep python` or find it at `~/.local/share/pipx/venvs/memorywiki/bin/python`.
+
+```json
+{
+  "settings": {
+    "toolPrefix": "mcp",
+    "requestTimeoutMs": 30000,
+    "maxRetries": 5
+  },
+  "mcpServers": {
+    "memorywiki-memory": {
+      "transport": "stdio",
+      "command": "PI_PIPX_PYTHON",
+      "args": ["-m", "memorywiki_mcp", "--transport", "stdio"],
+      "lifecycle": "eager",
+      "env": {
+        "PYTHONPATH": "PI_PIPX_SITE_PACKAGES",
+        "MEMORY_BACKEND": "local",
+        "MEMORY_PROJECT_ROOT": "~/.agent_memory/project",
+        "MEMORY_GLOBAL_ROOT": "~/.agent_memory/global",
+        "MEMORY_TIMEZONE": "UTC",
+        "MEMORY_MCP_WRITE_ENABLED": "true",
+        "MEMORY_GLOBAL_WRITE_ENABLED": "true"
+      }
+    }
+  }
+}
+```
+
+**Finding the paths:** Run `pipx inspect memorywiki` to find the Python binary and site-packages path. Replace `PI_PIPX_PYTHON` with the python binary and `PI_PIPX_SITE_PACKAGES` with the site-packages directory.
+
+**To disable writes:** Remove `MEMORY_MCP_WRITE_ENABLED` (project writes) and/or `MEMORY_GLOBAL_WRITE_ENABLED` (global writes) from the `env` object.
+
+**To disable MemoryWiki:** Remove the `mcp.json` file or comment out the `mcpServers` section.
+
 ## Verify
 
 ### Check packages in settings.json
@@ -282,7 +363,6 @@ npm:pi-web-access
 npm:pi-blackhole (upstream k0valik/pi-blackhole v0.4.5)
 git:github.com/tavasti/pi-loop-police.git
 git:github.com/tavasti/pi-capitals-context.git
-git:github.com/tavasti/pi-session-logger
 npm:pi-subagents-j0k3r
 npm:pi-intercom
 npm:pi-lens
@@ -292,6 +372,7 @@ npm:pi-btw
 git:github.com/tavasti/pi-compact-meter
 npm:@felipefontoura/pi-sdd-kit
 git:github.com/tavasti/pi-compact-recovery.git
+npm:pi-mcp-extension
 ```
 
 ### Check all config files exist
@@ -304,9 +385,25 @@ for f in \
   ~/.pi/agent/git/github.com/tavasti/pi-loop-police/extensions/loop-police.json \
   ~/.pi/agent/extensions/permission-gate.ts \
   ~/.pi/agent/git/github.com/tavasti/pi-compact-recovery/extensions/compact-recovery.json \
+  ~/.pi/agent/mcp.json \
 ; do
   test -f "$f" && echo "OK: $f" || echo "MISSING: $f"
 done
+```
+
+### Check MemoryWiki is installed
+
+```bash
+# pipx should list memorywiki
+pipx list | grep memorywiki
+
+# MCP server should respond
+MEMORY_BACKEND=local MEMORY_PROJECT_ROOT=~/.agent_memory/project MEMORY_GLOBAL_ROOT=~/.agent_memory/global \
+  timeout 5 memorywiki-mcp --transport stdio <<< '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}'
+
+# Memory directories should exist
+test -d ~/.agent_memory/project && echo "OK: project memory" || echo "MISSING: project memory"
+test -d ~/.agent_memory/global && echo "OK: global memory" || echo "MISSING: global memory"
 ```
 
 ### Check modelOverrides are set
@@ -320,7 +417,7 @@ Expected: `19` (one entry per model in `models.json`). If `null` or `0`, the con
 ### Restart pi and verify commands
 
 - `/sdd-init` — bootstrap openspec/config.yaml (from pi-sdd-kit)
-- `/session-log` command works
+(session logging handled by Pi's built-in .jsonl session logs)
 - `todo` tool and `/todos` command available (from rpiv-todo)
 - `/caps` command available (from pi-capitals-context)
 - `/btw` side conversation works (from pi-btw)
@@ -355,7 +452,7 @@ Expected: `19` (one entry per model in `models.json`). If `null` or `0`, the con
 | --- | --- |
 | `/todos` | View todos (rpiv-todo) |
 | `/caps` | Toggle CAPS context files |
-| `/session-log` | Open latest session log |
+(session logging handled by Pi's built-in .jsonl session logs)
 | `/handoff <text>` | Transfer context to new session (manual, via agent) |
 | `/loop-police` | Check loop detection |
 | `/loop-police set KEY=VAL` | Tune loop detection live |
@@ -373,7 +470,16 @@ Work is routed through the smallest safe workflow:
 
 ### Memory
 
-pi-blackhole provides observational memory via background agents (observer/reflector/dropper). Memory is automatically captured during sessions — decisions, discoveries, and bug fixes are preserved across sessions through compaction summaries and the observations pool.
+**pi-blackhole** — Observational memory via background agents (observer/reflector/dropper). Memory is automatically captured during sessions — decisions, discoveries, and bug fixes are preserved across sessions through compaction summaries and the observations pool. This is in-session memory that survives compaction.
+
+**MemoryWiki** — Cross-session project-scoped memory via MCP. Tools appear as `mcp_memorywiki_memory_*`. Stores structured knowledge in `~/.agent_memory/project/` (per-project) and `~/.agent_memory/global/` (shared across projects). Complements blackhole: blackhole handles the current session's observations, MemoryWiki persists knowledge across sessions and machines.
+
+| Aspect | pi-blackhole | MemoryWiki |
+| --- | --- | --- |
+| Scope | In-session, survives compaction | Cross-session, persistent |
+| Trigger | Automatic (observer/reflector) | On-demand (tool calls) |
+| Storage | Observations pool + compaction summary | SQLite + file index |
+| Transport | Pi extension hook | MCP via stdio |
 
 ### Loop-Police Config
 
