@@ -1,9 +1,50 @@
-This is documentation how user wants his pi.dev installed and configured.
+# Working with Pi Setup
 
-install.md describes the setup. Changes must fully cover how to get desired state from any state — removals must be explicit.
-state.md must reflect all changes so AI agents know history.
+This repo defines the user's headless Pi installation: extensions, config, custom extensions.
 
-## DEVELOPMENT WORKFLOW
+## How Installation Works
+
+`install.py` installs and configures everything from any state. `verify.py` checks the result.
+
+```bash
+python3 install.py        # install/configure everything
+python3 verify.py         # verify (exit 0 = PASS)
+```
+
+Details: [doc/INSTALL_REFERENCE.md](doc/INSTALL_REFERENCE.md) — full checklist, config explanations, command reference.
+Troubleshooting: [doc/troubleshooting.md](doc/troubleshooting.md)
+
+## Making Changes
+
+When adding/removing extensions, changing settings, or modifying config:
+
+1. **Edit `install.py`** — the single source of truth for packages, config files, and cleanup
+2. **Edit `verify.py`** — update checks to match the new desired state
+3. **Update `doc/INSTALL_REFERENCE.md`** — if manual steps or explanations need updating
+4. Copy to `~/.pi/` and run `python3 install.py` then `python3 verify.py` to test
+
+### Key Files
+
+| File | Purpose |
+| --- | --- |
+| `install.py` | Bootstrap installer — packages, config, extensions, cleanup |
+| `verify.py` | Verification gate — checks desired state |
+| `doc/INSTALL_REFERENCE.md` | Full reference: checklist, configs, commands, memory comparison |
+| `doc/reference.md` | Quick reference: commands, work routing, config summaries |
+| `doc/troubleshooting.md` | Known issues and fixes |
+| `doc/automated-testing.md` | Testing infrastructure documentation |
+| `state.md` | Change history — AI agents read this for context |
+
+### Key Directories
+
+| Path | Purpose |
+| --- | --- |
+| `~/git/pi-setup/` | This repo — install scripts and docs |
+| `~/.pi/` | Installation target — **READ-ONLY for source edits** |
+| `~/.pi/agent/` | Pi agent home — configs, extensions, package clones |
+| `~/.agent_memory/` | MemoryWiki memory roots (project/global) |
+
+## Development Workflow
 
 All development happens in `~/git/`. `~/.pi/` is the installation target.
 

@@ -2,7 +2,7 @@
 
 Headless Pi setup — subagent orchestration, SDD workflow via [pi-sdd-kit](https://github.com/felipefontoura/pi-sdd-kit), compaction via pi-blackhole, and review guardrails.
 
-Pi is already installed. Run these steps inside a running Pi session.
+This document should contain all the steps needed to update pi installation to desired state. It also contain removed extensions, so that installation that have been done with earlier version of this project will get updated to desired state.
 
 ## Prerequisites
 
