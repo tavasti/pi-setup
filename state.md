@@ -7,6 +7,26 @@ We are reviewing and improving the Pi agent setup defined in:
 - `install.md` — headless Pi installation guide
 - `gentleman-install.md` — experimental gentle-pi setup
 
+## Decisions Made (2026-09-01 — contextWindow Override Ruled Out)
+
+### modelOverrides block in settings.json was a misdiagnosis — removed
+
+**Re-investigation (pi 0.84.4)**: The 2026-07-28 "contextWindow Override" decision below was wrong.
+
+- pi **does** read `contextWindow` from `~/.pi/agent/models.json` when building the runtime model object: `dist/core/provider-composer.js` — `contextWindow: definition.contextWindow ?? 128000` (default 128000, not 0). Same logic in the CLI bundle (`dist/bundle/chunks/chunk-OMWWHBTG.js`).
+- **Nothing reads `providers` from settings.json.** Exhaustive grep of the pi CLI bundle: all `.providers` references are models.json handling (ModelConfig class, refresh options). `modelOverrides` is a models.json feature (docs/models.md), never a settings.json feature.
+- Empirical proof: `pi --list-models aivo` shows all models with exactly the models.json values, including `Qwen3.8-27B-default = 146.5K` which has no override entry.
+- Compaction (`shouldCompact` → `tokens > contextWindow - reserveTokens`, `dist/core/agent-session.js`) uses the runtime model object, so it works from models.json values alone.
+
+**Conclusion**: the `providers.aivo.modelOverrides` block in `~/.pi/agent/settings.json` was dead config — never applied, could never have fixed compaction. The compaction problems chased around 2026-07-28/29 had other causes (see pi-blackhole token-estimation fix, 2026-07-29).
+
+**Action (2026-09-01)**:
+
+- Removed `providers.aivo.modelOverrides` from `~/.pi/agent/settings.json`
+- `install.md`: removed the "Model contextWindow override (workaround for Pi bug)" section, added explicit removal step for machines that have the block, replaced the "Check modelOverrides are set" verify step with a `pi --list-models` sanity check
+- `doc/automated-testing.md`: corrected the false "Model Configuration" claim
+- The 2026-07-28 entry below is kept for history but is SUPERSEDED
+
 ## Decisions Made (2026-08-09 — isContextOverflow Patch Review)
 
 ### Issue #7020 fixed upstream in v0.84.0
@@ -64,6 +84,8 @@ We are reviewing and improving the Pi agent setup defined in:
 **Fork**: Will be created as `github.com/tavasti/pi-blackhole` with a PR to upstream `k0valik/pi-blackhole`.
 
 ## Decisions Made (2026-07-28 — contextWindow Override)
+
+**SUPERSEDED (2026-09-01): this diagnosis was wrong — pi reads `contextWindow` from models.json (default 128000) and never reads `providers` from settings.json; the modelOverrides block was dead config. See 2026-09-01 entry above.**
 
 ### Model contextWindow override in settings.json
 

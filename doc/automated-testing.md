@@ -332,17 +332,9 @@ Compaction walks **backwards** from the newest message until `keepRecentTokens` 
 
 ## Model Configuration
 
-Pi does **not** read `contextWindow` from `models.json` at runtime (defaults to 0). The workaround is setting `modelOverrides` in `settings.json`:
+Pi reads `contextWindow` directly from `~/.pi/agent/models.json` at runtime (default 128000 if omitted). No per-model config needed — keep `contextWindow` correct in `models.json`.
 
-```json
-{
-  "modelOverrides": {
-    "aivo/Qwen3.6-27B-Q8-default": {
-      "contextWindow": 84500
-    }
-  }
-}
-```
+(An older doc version claimed pi defaults to 0 and required `modelOverrides` in `settings.json` — misdiagnosis, removed 2026-09-01; pi never reads `providers` from settings.json.)
 
 ## Key Findings from Testing
 

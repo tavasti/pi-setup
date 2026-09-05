@@ -1,0 +1,848 @@
+#!/usr/bin/env python3
+"""
+Pi Setup — Full Bootstrap Installer
+
+Installs and configures Pi from any state:
+  - Prerequisites: python3, pipx
+  - Pi binary (via npm)
+  - MemoryWiki (via pipx with [mcp] extra)
+  - All packages in correct order
+  - All config files
+  - Custom extensions
+  - Cleanup of deprecated artifacts
+
+Usage:
+  python3 install.py              # install everything
+  python3 install.py --dry-run    # show what would be done
+  python3 install.py --skip-pi    # skip pi installation
+  python3 install.py --skip-pipx  # skip pipx installation
+
+Environment variables:
+  PI_HOME           Override $HOME for pi paths (default: $HOME)
+  PI_CODING_AGENT_DIR  Override agent dir (default: $PI_HOME/.pi/agent)
+"""
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+# ---------------------------------------------------------------------------
+# Configuration (set in main() after argparse)
+# ---------------------------------------------------------------------------
+
+HOME: Path
+AGENT_DIR: Path
+PI_DIR: Path
+args: argparse.Namespace
+
+def _resolve_paths(home: str | None) -> None:
+    """Resolve HOME, AGENT_DIR, PI_DIR from args/env/default."""
+    global HOME, AGENT_DIR, PI_DIR
+    if home:
+        HOME = Path(home)
+    elif os.environ.get("PI_HOME"):
+        HOME = Path(os.environ["PI_HOME"])
+    else:
+        HOME = Path.home()
+    env_agent = os.environ.get("PI_CODING_AGENT_DIR")
+    AGENT_DIR = Path(env_agent) if env_agent else HOME / ".pi" / "agent"
+    PI_DIR = AGENT_DIR.parent  # ~/.pi
+
+# Packages to uninstall (deprecated)
+UNINSTALL_PACKAGES = [
+    "npm:@latent-variable/pi-auto-continue",
+    "npm:pi-continue",
+    "npm:pi-goal-pro",
+    "npm:pi-memory",
+    "npm:gentle-pi",
+    "npm:gentle-engram",
+    "npm:pi-mcp-adapter",
+    "git:github.com/sebaxzero/pi-loop-police.git",
+    "npm:pi-model-aware-compaction",
+    "git:github.com/tavasti/pi-compact-trigger",
+    "git:github.com/tavasti/pi-session-logger",
+    "git:github.com/k0valik/pi-blackhole.git",
+]
+
+# Packages to install (in order — pi-ai must be first)
+INSTALL_PACKAGES = [
+    "npm:@earendil-works/pi-ai",
+    "npm:pi-web-access",
+    "npm:pi-blackhole",
+    "git:github.com/tavasti/pi-loop-police.git",
+    "git:github.com/tavasti/pi-capitals-context.git",
+    "npm:pi-subagents-j0k3r",
+    "npm:pi-intercom",
+    "npm:pi-lens",
+    "npm:@juicesharp/rpiv-todo",
+    "npm:@juicesharp/rpiv-ask-user-question",
+    "npm:pi-btw",
+    "npm:@felipefontoura/pi-sdd-kit",
+    "git:github.com/tavasti/pi-compact-recovery.git",
+    "git:github.com/tavasti/pi-compact-meter",
+    "npm:pi-mcp-extension",
+]
+
+# Files to remove (computed after paths are resolved)
+def get_remove_files() -> list[Path]:
+    return [
+        AGENT_DIR / "extensions" / "summarize.ts",
+        AGENT_DIR / "extensions" / "todo.ts",
+        AGENT_DIR / "extensions" / "db0",
+        AGENT_DIR / "extensions" / "db0.sqlite",
+        AGENT_DIR / "db0.sqlite",
+        AGENT_DIR / "extensions" / "plan-mode",
+        AGENT_DIR / "memory",
+        HOME / "go" / "bin" / "engram",
+    ]
+
+
+def _fix_compact_recovery_json() -> None:
+    """Patch upstream bug: compact-recovery.json missing comma after message field.
+
+    The upstream file has a string value immediately followed by a key on the next
+    line without a comma separator. This is version-agnostic — it matches any
+    string value before messageWillRetry that's missing the comma.
+    """
+    cr_json = (
+        AGENT_DIR
+        / "git"
+        / "github.com"
+        / "tavasti"
+        / "pi-compact-recovery"
+        / "extensions"
+        / "compact-recovery.json"
+    )
+    if not cr_json.exists():
+        return
+    try:
+        content = cr_json.read_text()
+        # First, try to parse — if valid, nothing to fix
+        json.loads(content)
+        return
+    except json.JSONDecodeError:
+        # File has invalid JSON — try to fix
+        pass
+
+    try:
+        content = cr_json.read_text()
+        import re
+        # Fix: add comma before "messageWillRetry" key when preceded by a string value
+        # Pattern: closing-quote + newline + whitespace + opening-quote for next key
+        fixed = re.sub(r'("[^"]*")\n(\s+"messageWillRetry")', r'\1,\n\2', content)
+        if fixed != content:
+            # Verify the fix actually produces valid JSON
+            json.loads(fixed)
+            cr_json.write_text(fixed)
+            log("Fixed compact-recovery.json (missing comma before messageWillRetry)")
+        else:
+            # Try the original hardcoded pattern as fallback
+            old_pat = 'task."\n  "messageWillRetry'
+            new_pat = 'task.",\n  "messageWillRetry'
+            if old_pat in content:
+                fixed = content.replace(old_pat, new_pat)
+                json.loads(fixed)
+                cr_json.write_text(fixed)
+                log("Fixed compact-recovery.json (missing comma)")
+    except Exception:  # noqa: S110
+        log("WARNING: could not fix compact-recovery.json")
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+def log(msg: str) -> None:
+    print(f"[install] {msg}")
+
+
+def error(msg: str) -> None:
+    print(f"[ERROR] {msg}", file=sys.stderr)
+
+
+def _get_env(use_home: bool) -> dict[str, str] | None:
+    """Get environment override for subprocess calls.
+
+    When use_home is True and --home is set, returns a copy of os.environ
+    with HOME overridden. Must include full env since subprocess.run
+    replaces the environment entirely when env is provided.
+    """
+    if use_home and args.home:
+        import os
+        env = dict(os.environ)
+        env["HOME"] = str(HOME)
+        return env
+    return None
+
+
+def run_cmd(cmd: list[str], check: bool = True, capture: bool = False, use_home_env: bool = False, timeout: int = 300) -> subprocess.CompletedProcess:
+    """Run a command, optionally checking the exit code.
+
+    Args:
+        check: If True and the command fails (non-zero exit), log error and sys.exit(1).
+               If False, log error but continue execution.
+        use_home_env: When True and --home is set, pass HOME=<test_home> to subprocess.
+                      Use for pi/pipx commands that resolve paths from $HOME.
+        timeout: Timeout in seconds. Package install/uninstall can take 7+ minutes.
+    """
+    if args.dry_run:
+        log(f"DRY-RUN: {' '.join(cmd)}")
+        result = subprocess.CompletedProcess(cmd, returncode=0)
+        result.stdout = b""
+        result.stderr = b""
+        return result
+
+    env = _get_env(use_home_env)
+    try:
+        result = subprocess.run(
+            cmd,
+            check=False,
+            capture_output=capture,
+            text=capture,
+            timeout=timeout,
+            env=env,
+        )
+        if check and result.returncode != 0:
+            error(f"Command failed (exit {result.returncode}): {' '.join(cmd)}")
+            if capture and result.stderr:
+                error(f"stderr: {result.stderr.strip()}")
+            sys.exit(1)
+        elif not check and result.returncode != 0:
+            log(f"WARNING: command returned {result.returncode}: {' '.join(cmd)}")
+            if capture and result.stderr:
+                log(f"  stderr: {result.stderr.strip()[:200]}")
+        return result
+    except subprocess.TimeoutExpired:
+        error(f"Command timed out after {timeout}s: {' '.join(cmd)}")
+        if check:
+            sys.exit(1)
+        # check=False: log and return a failed result, don't kill the install
+        r = subprocess.CompletedProcess(cmd, returncode=-1)
+        r.stdout = r.stderr = "TIMED OUT"
+        return r
+    except FileNotFoundError:
+        error(f"Command not found: {cmd[0]}")
+        sys.exit(1)
+
+
+def file_exists(path: Path) -> bool:
+    return path.exists()
+
+
+def read_json(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (json.JSONDecodeError, IOError):
+        return {}
+
+
+def write_json(path: Path, data: dict) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w") as f:
+            json.dump(data, f, indent=2)
+            f.write("\n")
+        log(f"Created {path}")
+    except OSError as e:
+        error(f"Cannot write {path}: {e}")
+
+
+def read_settings() -> dict:
+    return read_json(AGENT_DIR / "settings.json")
+
+
+def write_settings(data: dict) -> None:
+    write_json(AGENT_DIR / "settings.json", data)
+
+
+def get_installed_packages() -> list[str]:
+    """Get list of installed packages from settings.json."""
+    settings = read_settings()
+    packages = settings.get("packages", [])
+    # Normalize: extract source if object, else use string as-is
+    normalized = []
+    for p in packages:
+        if isinstance(p, dict):
+            normalized.append(p.get("source", str(p)))
+        else:
+            normalized.append(str(p))
+    return normalized
+
+
+def find_pi_binary() -> Path | None:
+    """Find the pi binary."""
+    candidates = [
+        HOME / ".local" / "bin" / "pi",
+        shutil.which("pi"),
+    ]
+    for c in candidates:
+        if c and Path(c).exists():
+            return Path(c)
+    return None
+
+
+def find_pipx_python() -> Path | None:
+    """Find the python binary used by pipx for memorywiki."""
+    # Common pipx locations
+    candidates = [
+        HOME / ".local" / "share" / "pipx" / "venvs" / "memorywiki" / "bin" / "python",
+        HOME / ".local" / "share" / "pipx" / "venvs" / "memorywiki" / "bin" / "python3",
+    ]
+    for c in candidates:
+        if c.exists():
+            return c
+    return None
+
+
+def find_pipx_site_packages() -> Path | None:
+    """Find the site-packages directory for memorywiki in pipx."""
+    python_path = find_pipx_python()
+    if python_path:
+        # Run python -c to get site-packages
+        result = run_cmd(
+            [str(python_path), "-c", "import site; print(site.getsitepackages()[0])"],
+            capture=True,
+            check=False,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            return Path(result.stdout.strip())
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Phases
+# ---------------------------------------------------------------------------
+
+def phase_prerequisites() -> None:
+    """Ensure python3 and pipx are available."""
+    log("=== Phase: Prerequisites ===")
+
+    # Check python3
+    result = run_cmd(["python3", "--version"], capture=True, check=False)
+    if result.returncode != 0:
+        error("python3 is required but not found")
+        sys.exit(1)
+    log(f"python3: {result.stdout.strip()}")
+
+    # Check pipx
+    if args.skip_pipx:
+        log("Skipping pipx (--skip-pipx)")
+        return
+
+    result = run_cmd(["which", "pipx"], capture=True, check=False)
+    if result.returncode == 0:
+        pipx_version = run_cmd(["pipx", "--version"], capture=True, check=False)
+        log(f"pipx: {pipx_version.stdout.strip()}")
+        return
+
+    # Install pipx
+    log("pipx not found, installing...")
+
+    # Try apt first
+    result = run_cmd(["sudo", "apt-get", "install", "-y", "pipx"], capture=True, check=False)
+    if result.returncode == 0:
+        log("pipx installed via apt")
+        return
+
+    # Fallback: get-pip.py + pip install pipx
+    log("apt install failed, trying get-pip.py...")
+    run_cmd(["python3", "-m", "ensurepip", "--upgrade"], check=False)
+    run_cmd(["python3", "-m", "pip", "install", "--user", "pipx"], check=False)
+    log("pipx installed via pip")
+
+
+def phase_install_pi() -> None:
+    """Install pi if missing."""
+    log("=== Phase: Install Pi ===")
+
+    if args.skip_pi:
+        log("Skipping pi installation (--skip-pi)")
+        return
+
+    pi_binary = find_pi_binary()
+    if pi_binary:
+        result = run_cmd([str(pi_binary), "--version"], capture=True, check=False, use_home_env=True)
+        log(f"pi already installed: {result.stdout.strip()}")
+    else:
+        log("pi not found, installing via npm...")
+        run_cmd(["npm", "install", "-g", "@earendil-works/pi-coding-agent"])
+        log("pi installed")
+
+
+def phase_update_pi() -> None:
+    """Update pi and extensions."""
+    log("=== Phase: Update Pi ===")
+
+    pi_binary = find_pi_binary()
+    if not pi_binary:
+        log("pi not found, skipping update")
+        return
+
+    log("Updating pi...")
+    run_cmd([str(pi_binary), "update"], check=False, use_home_env=True)
+
+    log("Updating extensions...")
+    # pi update --extensions can take several minutes for git packages
+    run_cmd([str(pi_binary), "update", "--extensions"], check=False, use_home_env=True, timeout=600)
+
+
+def phase_install_memorywiki() -> None:
+    """Install MemoryWiki via pipx."""
+    log("=== Phase: Install MemoryWiki ===")
+
+    if args.skip_pipx:
+        log("Skipping MemoryWiki (--skip-pipx)")
+        # Still create memory directories (needed for config)
+        for d in ["project", "global"]:
+            mem_dir = HOME / ".agent_memory" / d
+            mem_dir.mkdir(parents=True, exist_ok=True)
+            log(f"Created {mem_dir}")
+        return
+
+    # Check if already installed
+    result = run_cmd(["pipx", "list"], capture=True, check=False, use_home_env=True)
+    if "memorywiki" in (result.stdout or ""):
+        log("MemoryWiki already installed")
+    else:
+        log("Installing MemoryWiki...")
+        run_cmd([
+            "pipx", "install", "--force",
+            "memorywiki[mcp] @ git+https://github.com/MemoryWiki/MemoryWiki.git@main"
+        ], use_home_env=True)
+
+    # Create memory directories
+    for d in ["project", "global"]:
+        mem_dir = HOME / ".agent_memory" / d
+        mem_dir.mkdir(parents=True, exist_ok=True)
+        log(f"Created {mem_dir}")
+
+
+def phase_uninstall_packages() -> None:
+    """Uninstall deprecated packages."""
+    log("=== Phase: Uninstall Deprecated Packages ===")
+
+    installed = get_installed_packages()
+    pi_binary = find_pi_binary()
+    if not pi_binary:
+        error("pi not found, cannot uninstall packages")
+        return
+
+    for pkg in UNINSTALL_PACKAGES:
+        if pkg in installed:
+            log(f"Uninstalling {pkg}...")
+            # pi uninstall can take 7+ minutes, give it 15 min
+            run_cmd([str(pi_binary), "uninstall", pkg], check=False, use_home_env=True, timeout=900)
+        else:
+            log(f"Skipping {pkg} (not installed)")
+
+    # Verify uninstalls actually completed
+    still_installed = [p for p in UNINSTALL_PACKAGES if p in get_installed_packages()]
+    if still_installed:
+        log(f"WARNING: these packages could not be uninstalled: {still_installed}")
+
+    # Also remove from settings.json if still listed
+    settings = read_settings()
+    packages = settings.get("packages", [])
+    normalized_installed = []
+    for p in packages:
+        source = p.get("source", str(p)) if isinstance(p, dict) else str(p)
+        if source not in UNINSTALL_PACKAGES:
+            normalized_installed.append(p)
+
+    if len(normalized_installed) != len(packages):
+        settings["packages"] = normalized_installed
+        write_settings(settings)
+        log("Cleaned packages array in settings.json")
+
+
+def phase_install_packages() -> None:
+    """Install current packages in order."""
+    log("=== Phase: Install Packages ===")
+
+    pi_binary = find_pi_binary()
+    if not pi_binary:
+        error("pi not found, cannot install packages")
+        return
+
+    settings = read_settings()
+    current_packages = get_installed_packages()
+
+    for pkg in INSTALL_PACKAGES:
+        if pkg in current_packages:
+            log(f"Skipping {pkg} (already installed)")
+        else:
+            log(f"Installing {pkg}...")
+            # pi install can take several minutes for git packages
+            run_cmd([str(pi_binary), "install", pkg], check=False, use_home_env=True, timeout=900)
+
+    # Verify installs actually completed
+    missing = [p for p in INSTALL_PACKAGES if p not in get_installed_packages()]
+    if missing:
+        log(f"WARNING: these packages could not be installed: {missing}")
+
+    # Ensure correct order in settings.json
+    settings = read_settings()
+    packages = settings.get("packages", [])
+
+    # Build ordered list: INSTALL_PACKAGES first, then any extras
+    ordered = []
+    seen = set()
+    for pkg in INSTALL_PACKAGES:
+        for p in packages:
+            source = p.get("source", str(p)) if isinstance(p, dict) else str(p)
+            if source == pkg and pkg not in seen:
+                ordered.append(p)
+                seen.add(pkg)
+                break
+
+    # Add any packages not in INSTALL_PACKAGES (preserve them)
+    for p in packages:
+        source = p.get("source", str(p)) if isinstance(p, dict) else str(p)
+        if source not in seen:
+            ordered.append(p)
+            seen.add(source)
+
+    if ordered != packages:
+        settings["packages"] = ordered
+        write_settings(settings)
+        log("Reordered packages in settings.json")
+
+    # Post-install fixes for upstream bugs
+    _fix_compact_recovery_json()
+
+
+LLAMA_SERVER = "http://192.168.8.98/llama"
+
+def phase_llama_server() -> None:
+    """Download models.json, certificate, and configure .bashrc for llama server.
+
+    Skips gracefully if the server is unreachable.
+    """
+    log("=== Phase: Llama Server Setup ===")
+
+    import urllib.request
+
+    # Test if server is reachable
+    try:
+        urllib.request.urlopen(LLAMA_SERVER, timeout=5)
+    except Exception:
+        log(f"Llama server {LLAMA_SERVER} unreachable, skipping")
+        return
+
+    log(f"Llama server {LLAMA_SERVER} reachable")
+
+    # --- Download models.json ---
+    models_json = AGENT_DIR / "models.json"
+    if models_json.exists():
+        log("models.json already exists, skipping download")
+    else:
+        try:
+            url = f"{LLAMA_SERVER}/models.json"
+            log(f"Downloading {url}...")
+            response = urllib.request.urlopen(url, timeout=30)
+            models_json.write_bytes(response.read())
+            log(f"Downloaded models.json ({models_json.stat().st_size} bytes)")
+        except Exception as e:
+            log(f"Failed to download models.json: {e}")
+
+    # --- Download certificate ---
+    cert_dir = HOME / "cert"
+    cert_file = cert_dir / "llama-server.crt"
+    if cert_file.exists():
+        log("Certificate already exists, skipping download")
+    else:
+        try:
+            cert_dir.mkdir(parents=True, exist_ok=True)
+            url = f"{LLAMA_SERVER}/llama-server.crt"
+            log(f"Downloading {url}...")
+            response = urllib.request.urlopen(url, timeout=30)
+            cert_file.write_bytes(response.read())
+            log(f"Downloaded certificate ({cert_file.stat().st_size} bytes)")
+        except Exception as e:
+            log(f"Failed to download certificate: {e}")
+
+    # --- Configure NODE_EXTRA_CA_CERTS in .bashrc ---
+    bashrc = HOME / ".bashrc"
+    ca_certs_line = f'export NODE_EXTRA_CA_CERTS="$HOME/cert/llama-server.crt"'
+
+    if bashrc.exists():
+        content = bashrc.read_text()
+        if "NODE_EXTRA_CA_CERTS" in content and "llama-server.crt" in content:
+            log("NODE_EXTRA_CA_CERTS already configured in .bashrc")
+        else:
+            if args.dry_run:
+                log(f"[DRY-RUN] Would append to {bashrc}: {ca_certs_line}")
+            else:
+                bashrc.write_text(content + "\n" + ca_certs_line + "\n")
+                log("Added NODE_EXTRA_CA_CERTS to .bashrc")
+    else:
+        if args.dry_run:
+            log(f"[DRY-RUN] Would create {bashrc} with: {ca_certs_line}")
+        else:
+            bashrc.write_text(ca_certs_line + "\n")
+            log("Created .bashrc with NODE_EXTRA_CA_CERTS")
+
+
+def phase_config_files() -> None:
+    """Create/update configuration files."""
+    log("=== Phase: Configuration Files ===")
+
+    # --- settings.json ---
+    settings = read_settings()
+    needs_update = False
+
+    if args.config_only:
+        # In config-only mode, create a full settings.json from scratch
+        # (test HOME has no existing settings.json)
+        settings["compaction"] = {
+            "enabled": True,
+            "reserveTokens": 15000,
+            "keepRecentTokens": 20000,
+        }
+        settings["httpIdleTimeoutMs"] = 600000
+        settings["packages"] = [
+            {"source": pkg} if isinstance(pkg, str) else pkg
+            for pkg in INSTALL_PACKAGES
+        ]
+        needs_update = True
+    else:
+        # Patch existing settings.json
+        compaction = settings.get("compaction", {})
+
+        if not compaction.get("enabled"):
+            compaction["enabled"] = True
+            needs_update = True
+        if compaction.get("reserveTokens") != 15000:
+            compaction["reserveTokens"] = 15000
+            needs_update = True
+        if compaction.get("keepRecentTokens") != 20000:
+            compaction["keepRecentTokens"] = 20000
+            needs_update = True
+
+        # Remove dead modelOverrides
+        providers = settings.get("providers", {})
+        if isinstance(providers, dict):
+            aivo = providers.get("aivo", {})
+            if isinstance(aivo, dict) and "modelOverrides" in aivo:
+                del aivo["modelOverrides"]
+                if not aivo:
+                    del providers["aivo"]
+                needs_update = True
+        if not providers:
+            if "providers" in settings:
+                del settings["providers"]
+                needs_update = True
+
+        # httpIdleTimeoutMs
+        if settings.get("httpIdleTimeoutMs") != 600000:
+            settings["httpIdleTimeoutMs"] = 600000
+            needs_update = True
+
+        settings["compaction"] = compaction
+
+    if needs_update:
+        write_settings(settings)
+
+    # --- pi-blackhole-config.json ---
+    blackhole_path = AGENT_DIR / "pi-blackhole" / "pi-blackhole-config.json"
+    blackhole_config = {
+        "compaction": "auto",
+        "compactionEngine": "blackhole",
+        "tailBehavior": "minimal",
+        "compactAfterTokens": 999999,
+        "memory": True,
+        "observeAfterTokens": 15000,
+        "reflectAfterTokens": 25000,
+        "dropperPressureThreshold": 0.70,
+        "agentMaxTurns": 16,
+        "observationsPoolMaxTokens": 20000,
+        "observationsPoolTargetTokens": 10000,
+        "reflectorInputMaxTokens": 80000,
+        "dropperInputMaxTokens": 80000,
+        "observerChunkMaxTokens": 40000,
+        "debug": False,
+        "debugLog": False,
+    }
+    write_json(blackhole_path, blackhole_config)
+
+    # --- loop-police.json ---
+    loop_police_path = AGENT_DIR / "git" / "github.com" / "tavasti" / "pi-loop-police" / "extensions" / "loop-police.json"
+    loop_police_config = {
+        "MIN_THINKING_WINDOW": 80,
+        "MAX_THINKING_WINDOW": 2000,
+        "CHECK_STRIDE": 50,
+        "PARA_MIN_LEN": 40,
+        "PARA_FINGERPRINT_LEN": 60,
+        "PARA_LOOP_THRESHOLD": 30,
+        "STAGNATION_WINDOW": 8,
+        "STAGNATION_THRESHOLD": 0.85,
+        "FILE_READ_LIMIT": 30,
+        "SEARCH_EXPAND_LIMIT": 8,
+        "CONSECUTIVE_LOOP_LIMIT": 8,
+        "TOOL_CALL_REPEAT_MIN": 8,
+        "TOOL_LOOP_BAN": 0,
+    }
+    write_json(loop_police_path, loop_police_config)
+
+    # --- web-search.json ---
+    web_search_path = PI_DIR / "web-search.json"
+    write_json(web_search_path, {"workflow": "none"})
+
+    # --- mcp.json ---
+    mcp_path = AGENT_DIR / "mcp.json"
+    pipx_python = find_pipx_python()
+    pipx_site_packages = find_pipx_site_packages()
+
+    if args.config_only and not pipx_python:
+        # In config-only mode, use placeholder paths — real paths set after pipx install
+        pipx_python = HOME / ".local" / "share" / "pipx" / "venvs" / "memorywiki" / "bin" / "python"
+        pipx_site_packages = None
+        log(f"Using placeholder pipx python: {pipx_python}")
+
+    mcp_config = {
+        "settings": {
+            "toolPrefix": "mcp",
+            "requestTimeoutMs": 30000,
+            "maxRetries": 5,
+        },
+        "mcpServers": {
+            "memorywiki-memory": {
+                "transport": "stdio",
+                "command": str(pipx_python),
+                "args": ["-m", "memorywiki_mcp", "--transport", "stdio"],
+                "lifecycle": "eager",
+                "env": {
+                    "PYTHONPATH": str(pipx_site_packages) if pipx_site_packages else "",
+                    "MEMORY_BACKEND": "local",
+                    "MEMORY_PROJECT_ROOT": str(HOME / ".agent_memory" / "project"),
+                    "MEMORY_GLOBAL_ROOT": str(HOME / ".agent_memory" / "global"),
+                    "MEMORY_TIMEZONE": "UTC",
+                    "MEMORY_MCP_WRITE_ENABLED": "true",
+                    "MEMORY_GLOBAL_WRITE_ENABLED": "true",
+                },
+            }
+        },
+    }
+    write_json(mcp_path, mcp_config)
+
+
+def phase_extensions() -> None:
+    """Copy custom extensions."""
+    log("=== Phase: Extensions ===")
+
+    script_dir = Path(__file__).parent.resolve()
+    extensions_dir = AGENT_DIR / "extensions"
+    extensions_dir.mkdir(parents=True, exist_ok=True)
+
+    # --- permission-gate.ts ---
+    # Always update from script dir (has newer changes like RPC mode check)
+    permission_gate = extensions_dir / "permission-gate.ts"
+    pg_src = script_dir / "permission-gate.ts"
+    if pg_src.exists():
+        shutil.copy2(pg_src, permission_gate)
+        log(f"Updated permission-gate.ts from {pg_src}")
+    else:
+        # Fallback: find in npm global modules
+        result = run_cmd(
+            [
+                "find",
+                str(HOME / ".local" / "lib" / "node_modules" / "@earendil-works" / "pi-coding-agent" / "examples" / "extensions"),
+                "-name", "permission-gate.ts",
+            ],
+            capture=True,
+            check=False,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            src = Path(result.stdout.strip().split("\n")[0])
+            if src.exists():
+                shutil.copy2(src, permission_gate)
+                log(f"Copied permission-gate.ts from {src}")
+            else:
+                log("permission-gate.ts not found in npm examples")
+        else:
+            log("permission-gate.ts not found — skipping")
+
+    # --- handoff.ts ---
+    handoff_src = script_dir / "handoff.ts"
+    handoff_dst = extensions_dir / "handoff.ts"
+    if handoff_src.exists():
+        shutil.copy2(handoff_src, handoff_dst)
+        log(f"Copied handoff.ts from {handoff_src}")
+    else:
+        log("handoff.ts not found in script directory — skipping")
+
+
+def phase_cleanup() -> None:
+    """Remove deprecated files and directories."""
+    log("=== Phase: Cleanup ===")
+
+    for path in get_remove_files():
+        if path.exists():
+            try:
+                if path.is_dir():
+                    shutil.rmtree(path)
+                    log(f"Removed directory: {path}")
+                else:
+                    path.unlink()
+                    log(f"Removed file: {path}")
+            except OSError as e:
+                log(f"Cannot remove {path}: {e}")
+        else:
+            log(f"Skipping {path} (not found)")
+
+    # Remove engram via brew if on macOS
+    if shutil.which("brew"):
+        run_cmd(["brew", "uninstall", "gentleman-programming/tap/engram"], check=False)
+
+
+# ---------------------------------------------------------------------------
+# Main
+# ---------------------------------------------------------------------------
+
+def main() -> None:
+    global args
+    parser = argparse.ArgumentParser(description="Pi Setup — Full Bootstrap Installer")
+    parser.add_argument("--dry-run", action="store_true", help="Show what would be done")
+    parser.add_argument("--skip-pi", action="store_true", help="Skip pi installation")
+    parser.add_argument("--skip-pipx", action="store_true", help="Skip pipx/MemoryWiki installation")
+    parser.add_argument("--home", default=None, help="Override $HOME for pi paths (test mode)")
+    parser.add_argument("--config-only", action="store_true",
+                        help="Only create config files and extensions (skip system-level phases)")
+    args = parser.parse_args()
+
+    _resolve_paths(args.home)
+
+    log(f"Home: {HOME}")
+    log(f"Agent dir: {AGENT_DIR}")
+    log(f"Pi dir: {PI_DIR}")
+
+    if args.config_only:
+        log("CONFIG-ONLY MODE — skipping system-level phases")
+        phase_config_files()
+        phase_extensions()
+        log("=== Config installation complete ===")
+        return
+
+    phase_prerequisites()
+    phase_install_pi()
+    phase_update_pi()
+    phase_install_memorywiki()
+    phase_uninstall_packages()
+    phase_install_packages()
+    phase_llama_server()
+    phase_config_files()
+    phase_extensions()
+    phase_cleanup()
+
+    log("=== Installation complete ===")
+    log("Run 'python3 verify.py' to verify the installation.")
+
+
+if __name__ == "__main__":
+    main()
