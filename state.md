@@ -1,5 +1,13 @@
 # Fix Continue State — Session Dump (2026-07-01)
 
+## Decisions Made (2026-12-23 — Benchmark/compaction test tooling removed)
+
+Benchmarking was done extensively elsewhere; the local harness and compaction tests are obsolete:
+
+- Removed: `benchmark_harness.py`, `test_compaction.py`, `test_compaction_recall.py`, `test-compaction-recall-spec.md`, `isolated-worker-config-spec.md`, `doc/automated-testing.md` (tracked), and generated dirs `benchmark-data/`, `sample-sessions/`, `test-output/`
+- `test_pi.py` KEPT — still the RPC installation verification tool used by the dev workflow
+- `.gitignore` extended: runtime state (`.pi/`, `.pi-lens/`), Python tooling (`__pycache__/`, `*.egg-info/`, `.venv/`), generated output (now-deleted `benchmark-data/`, `sample-sessions/`, `test-output/`, plus `tmp/`)
+
 ## Decisions Made (2026-12-23 — Managed Pi Installer + Built-in MCP Migration)
 
 ### Migrated pi installation from npm-global to the managed installer

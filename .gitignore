@@ -1,2 +1,22 @@
 # Local Pi runtime state
 .atl/
+.pi/
+.pi-lens/
+.vscode/
+
+# Python / tooling
+__pycache__/
+*.egg-info/
+.venv/
+.python-version
+
+# Generated test & benchmark output
+test-output/
+tmp/
+sample-sessions/
+benchmark-data/
+
+#task handling state files
+TASK.md
+TASK.off
+task-state.md

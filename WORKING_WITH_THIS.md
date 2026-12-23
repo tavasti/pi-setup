@@ -32,7 +32,6 @@ When adding/removing extensions, changing settings, or modifying config:
 | `doc/INSTALL_REFERENCE.md` | Full reference: checklist, configs, commands, memory comparison |
 | `doc/reference.md` | Quick reference: commands, work routing, config summaries |
 | `doc/troubleshooting.md` | Known issues and fixes |
-| `doc/automated-testing.md` | Testing infrastructure documentation |
 | `state.md` | Change history — AI agents read this for context |
 
 ### Key Directories
