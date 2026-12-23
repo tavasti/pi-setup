@@ -38,7 +38,7 @@ Observational memory via background agents (observer/reflector/dropper). Memory 
 
 ### MemoryWiki
 
-Cross-session project-scoped memory via MCP. Tools appear as `mcp_memorywiki_memory_*`. Stores structured knowledge in `~/.agent_memory/project/` (per-project) and `~/.agent_memory/global/` (shared across projects). Complements blackhole: blackhole handles the current session's observations, MemoryWiki persists knowledge across sessions and machines.
+Cross-session project-scoped memory via MCP. Tools appear as `mcp__memorywiki_memory__*`. Stores structured knowledge in `~/.agent_memory/project/` (per-project) and `~/.agent_memory/global/` (shared across projects). Complements blackhole: blackhole handles the current session's observations, MemoryWiki persists knowledge across sessions and machines.
 
 ### Comparison
 

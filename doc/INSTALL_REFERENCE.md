@@ -6,7 +6,17 @@ This document should contain all the steps needed to update pi installation to d
 
 ## Prerequisites
 
-Run `pi update` first — extensions need a recent pi version (compat exports).
+**Pi must be a managed installation** (pi ≥ 1.11). npm-global installs do not pin their dependencies and print a migration warning. If `~/.pi/agent/install/managed-install.json` is missing, migrate first:
+
+```bash
+curl -fsSL https://pi.dev/install.sh | sh
+# The installer detects the legacy npm pi, removes it, and installs pinned deps.
+# Launcher lands in ~/.pi/agent/bin/pi — ensure that dir is on PATH.
+```
+
+`install.py` runs this automatically and **non-interactively**: it wraps the installer in `setsid` (the installer's prompts all check for `/dev/tty`; without a controlling terminal it takes the default action — migrate or install — and skips the PATH and "start pi now?" prompts). install.py then warns if `~/.pi/agent/bin` is not on your PATH — add it to your shell profile as instructed. On systems without `setsid` (macOS) the installer stays interactive; press Enter to accept the default action.
+
+Then run `pi update` — extensions need a recent pi version (compat exports).
 
 ## Uninstall Old Packages
 
@@ -34,6 +44,9 @@ pi uninstall git:github.com/tavasti/pi-compact-trigger
 # pi-session-logger removed — redundant with Pi's built-in session logs (.jsonl)
 # Pi's logs are more complete (no truncation) and live outside project root
 pi uninstall git:github.com/tavasti/pi-session-logger
+
+# pi-mcp-extension removed — replaced by pi's built-in MCP extension (builtin:mcp, pi >= 1.11)
+pi uninstall npm:pi-mcp-extension
 ```
 
 Also remove them from `~/.pi/agent/settings.json` if still listed:
@@ -49,6 +62,7 @@ Also remove them from `~/.pi/agent/settings.json` if still listed:
 - `npm:pi-model-aware-compaction`
 - `git:github.com/tavasti/pi-compact-trigger`
 - `git:github.com/tavasti/pi-session-logger`
+- `npm:pi-mcp-extension`
 
 ### Remove db0 (replaced by pi-memory, now replaced by pi-blackhole memory)
 
@@ -147,10 +161,9 @@ pi install npm:pi-lens
 pi install npm:@juicesharp/rpiv-todo
 pi install npm:@juicesharp/rpiv-ask-user-question
 pi install npm:pi-btw
-
-# MCP bridge (required for MemoryWiki)
-pi install npm:pi-mcp-extension
 ```
+
+**No MCP package needed** — pi ≥ 1.11 ships MCP support as a built-in extension (`builtin:mcp`, enabled by default, listed under Built-in in `pi config`). Do NOT install `pi-mcp-extension`: an extension registering `/mcp` replaces the built-in and causes a startup warning.
 
 ## Install MemoryWiki (Cross-Session Memory)
 
@@ -172,7 +185,7 @@ mkdir -p ~/.agent_memory/project
 mkdir -p ~/.agent_memory/global
 ```
 
-**CRITICAL: The `[mcp]` extra must be included.** Without it, the `memorywiki-mcp` binary is not installed and pi-mcp-extension cannot spawn the server. Tools like `mcp_memorywiki_memory_recall` will not appear.
+**CRITICAL: The `[mcp]` extra must be included.** Without it, the `memorywiki-mcp` binary is not installed and pi's built-in MCP cannot spawn the server. Tools like `mcp__memorywiki_memory__memorywiki_recall` will not appear.
 
 **If MemoryWiki was installed without `[mcp]`:** Reinstall with the correct command:
 
@@ -183,7 +196,7 @@ pipx install "memorywiki[mcp] @ git+https://github.com/MemoryWiki/MemoryWiki.git
 
 **Why pipx?** MemoryWiki is a Python package with CLI tools. pipx isolates it in its own virtual environment, avoiding conflicts with system Python. The MCP server binary is `memorywiki-mcp`.
 
-**How it works:** pi-mcp-extension reads `~/.pi/agent/mcp.json` and spawns the MemoryWiki MCP server via stdio. Tools appear as `mcp_memorywiki_memory_*` (e.g., `mcp_memorywiki_memory_search`, `mcp_memorywiki_memory_write`).
+**How it works:** pi's built-in MCP extension (`builtin:mcp`) reads `~/.pi/agent/mcp.json`, connects servers in the background at session start, and registers tools as `mcp__<server>__<tool>` — for MemoryWiki: `mcp__memorywiki_memory__*` (e.g. `mcp__memorywiki_memory__memorywiki_recall`, `mcp__memorywiki_memory__memorywiki_write_session`; the `-` in the server name is sanitized to `_`). Inspect connections with `/mcp` in a session or `pi mcp list` in a shell.
 
 **Writes enabled by default:** Two env vars in mcp.json control writes:
 
@@ -258,7 +271,8 @@ Note: Pi's `reserveTokens` in `settings.json` controls compaction timing. Set bl
 {
   "compaction": "auto",
   "compactionEngine": "blackhole",
-  "tailBehavior": "minimal",
+  "tailBehavior": "pi-default",
+  "midRunCompaction": "resume",
   "compactAfterTokens": 999999,
   "memory": true,
   "observeAfterTokens": 15000,
@@ -295,7 +309,7 @@ Note: Pi's `reserveTokens` in `settings.json` controls compaction timing. Set bl
 }
 ```
 
-**permission-gate.ts** — Replaces the command-safety functionality gentle-pi previously provided. Blocks `rm -rf`, `sudo`, and `chmod/chown 777` in headless mode. Pi ships it as an example — copy it if missing:
+**permission-gate.ts** — Replaces the command-safety functionality gentle-pi previously provided. Blocks `rm -rf`, `sudo`, `chmod/chown 777`, `pip --break-system-packages`, and `git clean` in headless mode. Pi ships it as an example — copy it if missing:
 
 ```bash
 cp $(find ~/.nvm/versions/node/*/lib/node_modules/@earendil-works/pi-coding-agent/examples/extensions/permission-gate.ts 2>/dev/null | head -1) \
@@ -314,17 +328,12 @@ Replace `PI_PIPX_PYTHON` with the actual path from `pipx inspect memorywiki | gr
 
 ```json
 {
-  "settings": {
-    "toolPrefix": "mcp",
-    "requestTimeoutMs": 30000,
-    "maxRetries": 5
-  },
   "mcpServers": {
     "memorywiki-memory": {
-      "transport": "stdio",
       "command": "PI_PIPX_PYTHON",
       "args": ["-m", "memorywiki_mcp", "--transport", "stdio"],
-      "lifecycle": "eager",
+      "timeout": 30,
+      "description": "Long-term cross-session memory (MemoryWiki): hybrid recall, session summaries, crystallized semantic/procedural knowledge.",
       "env": {
         "PYTHONPATH": "PI_PIPX_SITE_PACKAGES",
         "MEMORY_BACKEND": "local",
@@ -339,9 +348,11 @@ Replace `PI_PIPX_PYTHON` with the actual path from `pipx inspect memorywiki | gr
 }
 ```
 
+**Format notes (builtin:mcp, pi ≥ 1.11):** stdio is inferred from `command` — do not include `transport`, `settings`, `lifecycle`, or `toolPrefix` (those were pi-mcp-extension fields; pi keeps unknown fields silently, so a stale file can behave oddly). `timeout` is in **seconds**. Servers connect automatically at session start (no lifecycle setting needed).
+
 **Finding the paths:** Run `pipx inspect memorywiki` to find the Python binary and site-packages path. Replace `PI_PIPX_PYTHON` with the python binary and `PI_PIPX_SITE_PACKAGES` with the site-packages directory.
 
-**Important:** Replace `$HOME` in `MEMORY_PROJECT_ROOT` and `MEMORY_GLOBAL_ROOT` with your actual absolute home directory path (e.g. `/home/username`). Tilde (`~`) and env vars are NOT expanded by pi-mcp-extension.
+**Important:** Replace `$HOME` in `MEMORY_PROJECT_ROOT` and `MEMORY_GLOBAL_ROOT` with your actual absolute home directory path (e.g. `/home/username`). Prefer absolute paths for `command` and `env` values; the built-in MCP supports `${VAR}` expansion in env values, but absolute paths are unambiguous.
 
 **To disable writes:** Remove `MEMORY_MCP_WRITE_ENABLED` (project writes) and/or `MEMORY_GLOBAL_WRITE_ENABLED` (global writes) from the `env` object.
 
@@ -372,7 +383,6 @@ npm:pi-btw
 git:github.com/tavasti/pi-compact-meter
 npm:@felipefontoura/pi-sdd-kit
 git:github.com/tavasti/pi-compact-recovery.git
-npm:pi-mcp-extension
 ```
 
 ### Check all config files exist
@@ -397,7 +407,10 @@ done
 # pipx should list memorywiki
 pipx list | grep memorywiki
 
-# MCP server should respond
+# MCP server should respond (pi mcp list connects and validates mcp.json; exit 0 = healthy)
+pi mcp list
+
+# Or probe the server directly without pi
 MEMORY_BACKEND=local MEMORY_PROJECT_ROOT=~/.agent_memory/project MEMORY_GLOBAL_ROOT=~/.agent_memory/global \
   timeout 5 memorywiki-mcp --transport stdio <<< '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"1.0"}}}'
 
@@ -477,7 +490,7 @@ Work is routed through the smallest safe workflow:
 
 **pi-blackhole** — Observational memory via background agents (observer/reflector/dropper). Memory is automatically captured during sessions — decisions, discoveries, and bug fixes are preserved across sessions through compaction summaries and the observations pool. This is in-session memory that survives compaction.
 
-**MemoryWiki** — Cross-session project-scoped memory via MCP. Tools appear as `mcp_memorywiki_memory_*`. Stores structured knowledge in `~/.agent_memory/project/` (per-project) and `~/.agent_memory/global/` (shared across projects). Complements blackhole: blackhole handles the current session's observations, MemoryWiki persists knowledge across sessions and machines.
+**MemoryWiki** — Cross-session project-scoped memory via MCP. Tools appear as `mcp__memorywiki_memory__*`. Stores structured knowledge in `~/.agent_memory/project/` (per-project) and `~/.agent_memory/global/` (shared across projects). Complements blackhole: blackhole handles the current session's observations, MemoryWiki persists knowledge across sessions and machines.
 
 | Aspect | pi-blackhole | MemoryWiki |
 | --- | --- | --- |
@@ -516,7 +529,8 @@ Note: Pi's `reserveTokens` in `settings.json` controls compaction timing. Set bl
 {
   "compaction": "auto",
   "compactionEngine": "blackhole",
-  "tailBehavior": "minimal",
+  "tailBehavior": "pi-default",
+  "midRunCompaction": "resume",
   "compactAfterTokens": 999999,
   "memory": true,
   "observeAfterTokens": 15000,

@@ -12,6 +12,8 @@ export default function (pi: ExtensionAPI) {
 		/\brm\s+(-rf?|--recursive)/i,
 		/\bsudo\b/i,
 		/\b(chmod|chown)\b.*777/i,
+		/\bpip\b.*--break-system-packages/i,
+		/\bgit\s+clean\b/i,
 	];
 
 	pi.on("tool_call", async (event, ctx) => {

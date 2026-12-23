@@ -1,5 +1,57 @@
 # Fix Continue State — Session Dump (2026-07-01)
 
+## Decisions Made (2026-12-23 — Managed Pi Installer + Built-in MCP Migration)
+
+### Migrated pi installation from npm-global to the managed installer
+
+**Problem**: pi 1.11 warns that npm-global installs do not pin transitive dependencies and recommends the managed installer. install.py previously installed via `npm install -g @earendil-works/pi-coding-agent`.
+
+**Fix**:
+
+- `install.py` `phase_install_pi()` now runs `curl -fsSL https://pi.dev/install.sh | sh`. The installer detects a legacy npm pi (`npm_owns_existing_pi`), runs a **migrate** action: removes the npm install, installs pinned deps under `~/.pi/agent/install/`, launcher at `~/.pi/agent/bin/pi`, offers PATH update. Non-tty runs continue with the default action.
+- New `is_managed_pi_install()` checks the marker `~/.pi/agent/install/managed-install.json`; skips re-running the installer when already managed.
+- The installer has no `--yes` flag, but all its prompts ("choose an action", "add to PATH", "start pi now?") are gated on `/dev/tty`. install.py runs it as `setsid sh -c 'curl -fsSL https://pi.dev/install.sh | sh'` — no controlling terminal, so the installer takes the default action (migrate/install) fully non-interactively. install.py then warns if `~/.pi/agent/bin` is not on PATH. On systems without `setsid` (macOS) it stays interactive with the default action on Enter.
+- `find_pi_binary()` now checks `~/.pi/agent/bin/pi` first.
+- `verify.py` added a "pi managed install" check (marker file required).
+- `pi update` / `pi update --extensions` phases unchanged — now fully supported by the managed install.
+
+### Migrated MCP from pi-mcp-extension to pi's built-in MCP (builtin:mcp)
+
+**Problem**: pi ≥ 1.11 ships `builtin:mcp`. `npm:pi-mcp-extension` registers `/mcp` and shadows the built-in, producing a startup warning. pi docs recommend only one.
+
+**Decision**: adopt the built-in; remove `npm:pi-mcp-extension`.
+
+- `install.py`: package removed from INSTALL_PACKAGES, added to UNINSTALL_PACKAGES (auto-uninstalls on existing setups and is cleaned from settings.json).
+- `mcp.json` rewritten in built-in format: no `settings`/`toolPrefix`/`transport`/`lifecycle`; stdio inferred from `command`; `timeout: 30` (seconds); `description` added. Servers connect in the background at session start (eager equivalent).
+- **Tool names change**: `mcp_memorywiki_memory_*` → `mcp__memorywiki_memory__*` (built-in names tools `mcp__<server>__<tool>`, `-` sanitized to `_`). No settings/agent/subagent config hardcoded the old names — docs-only impact.
+- `verify.py`: mcp.json structure check now rejects legacy fields and requires `command`+`args`; EXPECTED_PACKAGES drops pi-mcp-extension, DEPRECATED_PACKAGES adds it.
+- `test_install.py`: packages count expectation 15 → 14.
+- Docs updated: INSTALL_REFERENCE.md (prerequisites, uninstall list, no-MCP-package note, MemoryWiki section, mcp.json example, `pi mcp list` check), reference.md, troubleshooting.md.
+
+**Why keep MemoryWiki**: usage has been light (2 session summaries, 0 crystallized memories) but MemoryWiki is the only cross-session persistent knowledge layer; MCP in this setup exists solely for it. Keeping it, just on the built-in transport.
+
+**Verification for the user**: run `python3 install.py` (migrates pi + removes pi-mcp-extension + rewrites mcp.json), then `python3 verify.py`, then `pi mcp list` (memorywiki-memory should connect with its tool list), and confirm the `builtin:mcp` warning is gone from pi startup.
+
+## Decisions Made (2026-09-13 — pip --break-system-packages in permission-gate)
+
+### Added `pip --break-system-packages` to permission-gate dangerous patterns
+
+**Problem**: `pip --break-system-packages` bypasses Python's PEP 668 externally-managed-environment protection. In headless mode (no UI for confirmation), this should be blocked just like `sudo` or `rm -rf`.
+
+**Fix**: Added `/\bpip\b.*--break-system-packages/i` to the `dangerousPatterns` array in `permission-gate.ts`. Matches `pip` (with word boundary) followed by `--break-system-packages` anywhere in the command, allowing for intervening options like `pip install --break-system-packages pkg`.
+
+**Files changed**:
+
+- `permission-gate.ts` — added patterns to `dangerousPatterns`
+- `verify.py` — added per-pattern checks for all 5 dangerous patterns (rm -rf, sudo, chmod 777, pip --break-system-packages, git clean)
+- `doc/INSTALL_REFERENCE.md` — updated permission-gate description to list all 5 blocked commands
+
+### Also added `git clean` to permission-gate dangerous patterns
+
+**Problem**: `git clean` removes untracked files — can cause data loss in headless mode with no confirmation.
+
+**Fix**: Added `/\bgit\s+clean\b/i` to `dangerousPatterns`. Matches `git clean` (with word boundary) followed by any options, e.g. `git clean -fd`, `git clean -ffdx`.
+
 ## Context
 
 We are reviewing and improving the Pi agent setup defined in:

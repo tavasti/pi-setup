@@ -70,7 +70,7 @@ This happens when `MEMORY_PROJECT_ROOT` is unset or empty. Ensure mcp.json has:
 "MEMORY_PROJECT_ROOT": "/home/username/.agent_memory/project"
 ```
 
-Use absolute paths — pi-mcp-extension does NOT expand `~` or env vars.
+Use absolute paths — pi's built-in MCP expands `${VAR}` in env values, but absolute paths in `command` and `env` are unambiguous and what install.py writes.
 
 ## Compaction fires too often on small models
 

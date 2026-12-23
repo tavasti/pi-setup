@@ -4,7 +4,7 @@ Pi Setup — Full Bootstrap Installer
 
 Installs and configures Pi from any state:
   - Prerequisites: python3, pipx
-  - Pi binary (via npm)
+  - Pi binary (managed installer from pi.dev; npm installs are auto-migrated)
   - MemoryWiki (via pipx with [mcp] extra)
   - All packages in correct order
   - All config files
@@ -66,6 +66,7 @@ UNINSTALL_PACKAGES = [
     "git:github.com/tavasti/pi-compact-trigger",
     "git:github.com/tavasti/pi-session-logger",
     "git:github.com/k0valik/pi-blackhole.git",
+    "npm:pi-mcp-extension",
 ]
 
 # Packages to install (in order — pi-ai must be first)
@@ -84,7 +85,6 @@ INSTALL_PACKAGES = [
     "npm:@felipefontoura/pi-sdd-kit",
     "git:github.com/tavasti/pi-compact-recovery.git",
     "git:github.com/tavasti/pi-compact-meter",
-    "npm:pi-mcp-extension",
 ]
 
 # Files to remove (computed after paths are resolved)
@@ -243,6 +243,9 @@ def read_json(path: Path) -> dict:
 
 
 def write_json(path: Path, data: dict) -> None:
+    if args.dry_run:
+        log(f"DRY-RUN: would write {path}")
+        return
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         with open(path, "w") as f:
@@ -278,6 +281,7 @@ def get_installed_packages() -> list[str]:
 def find_pi_binary() -> Path | None:
     """Find the pi binary."""
     candidates = [
+        AGENT_DIR / "bin" / "pi",
         HOME / ".local" / "bin" / "pi",
         shutil.which("pi"),
     ]
@@ -357,8 +361,17 @@ def phase_prerequisites() -> None:
     log("pipx installed via pip")
 
 
+def is_managed_pi_install() -> bool:
+    """True if pi is a managed installation (from pi.dev/install.sh).
+
+    The managed installer writes a marker into <agent dir>/install/.
+    npm-global installs have no marker and don't pin transitive dependencies.
+    """
+    return (AGENT_DIR / "install" / "managed-install.json").exists()
+
+
 def phase_install_pi() -> None:
-    """Install pi if missing."""
+    """Install pi via the managed installer; migrate npm installs."""
     log("=== Phase: Install Pi ===")
 
     if args.skip_pi:
@@ -366,13 +379,40 @@ def phase_install_pi() -> None:
         return
 
     pi_binary = find_pi_binary()
-    if pi_binary:
+    if pi_binary and is_managed_pi_install():
         result = run_cmd([str(pi_binary), "--version"], capture=True, check=False, use_home_env=True)
-        log(f"pi already installed: {result.stdout.strip()}")
+        log(f"pi already installed (managed): {result.stdout.strip()}")
+        return
+
+    # Managed installer auto-detects a legacy npm-global pi and migrates it:
+    # removes the npm install, installs pinned deps under <agent dir>/install,
+    # puts the launcher in <agent dir>/bin, and offers to update PATH.
+    # It has no --yes flag, but every prompt checks for /dev/tty: running it
+    # under setsid (no controlling terminal) makes it proceed with the default
+    # action non-interactively — no "choose an action" or "start pi now?".
+    if pi_binary:
+        log(f"pi at {pi_binary} is not a managed installation — migrating...")
     else:
-        log("pi not found, installing via npm...")
-        run_cmd(["npm", "install", "-g", "@earendil-works/pi-coding-agent"])
-        log("pi installed")
+        log("pi not found, installing via managed installer...")
+
+    installer = "curl -fsSL https://pi.dev/install.sh | sh"
+    if shutil.which("setsid"):
+        run_cmd(["setsid", "sh", "-c", installer], use_home_env=True, timeout=600)
+    else:
+        # No setsid (e.g. macOS): installer stays interactive, default = migrate/install
+        log("NOTE: installer will prompt for confirmation — press Enter to accept the default action")
+        run_cmd(["sh", "-c", installer], use_home_env=True, timeout=600)
+
+    new_binary = None if args.dry_run else find_pi_binary()
+    if new_binary:
+        result = run_cmd([str(new_binary), "--version"], capture=True, check=False, use_home_env=True)
+        log(f"pi (managed): {result.stdout.strip()} at {new_binary}")
+        bin_dir = str(new_binary.parent)
+        if bin_dir not in os.environ.get("PATH", "").split(":"):
+            log(f"WARNING: {bin_dir} is not on PATH — add it to your shell profile:")
+            log(f'  export PATH="{bin_dir}:$PATH"')
+    else:
+        log("WARNING: installer finished but pi not found — check ~/.pi/agent/bin and add it to PATH")
 
 
 def phase_update_pi() -> None:
@@ -654,7 +694,8 @@ def phase_config_files() -> None:
     blackhole_config = {
         "compaction": "auto",
         "compactionEngine": "blackhole",
-        "tailBehavior": "minimal",
+        "tailBehavior": "pi-default",
+        "midRunCompaction": "resume",
         "compactAfterTokens": 999999,
         "memory": True,
         "observeAfterTokens": 15000,
@@ -705,18 +746,18 @@ def phase_config_files() -> None:
         pipx_site_packages = None
         log(f"Using placeholder pipx python: {pipx_python}")
 
+    # Built-in pi MCP extension (builtin:mcp) reads this file. Format notes:
+    #  - stdio is inferred from `command`; no `transport`/`settings`/`lifecycle` fields
+    #  - `timeout` is in seconds
+    #  - servers connect in the background at session start (eager equivalent)
+    #  - tools are registered as mcp__<server>__<tool>, e.g. mcp__memorywiki_memory__memorywiki_recall
     mcp_config = {
-        "settings": {
-            "toolPrefix": "mcp",
-            "requestTimeoutMs": 30000,
-            "maxRetries": 5,
-        },
         "mcpServers": {
             "memorywiki-memory": {
-                "transport": "stdio",
                 "command": str(pipx_python),
                 "args": ["-m", "memorywiki_mcp", "--transport", "stdio"],
-                "lifecycle": "eager",
+                "timeout": 30,
+                "description": "Long-term cross-session memory (MemoryWiki): hybrid recall, session summaries, crystallized semantic/procedural knowledge.",
                 "env": {
                     "PYTHONPATH": str(pipx_site_packages) if pipx_site_packages else "",
                     "MEMORY_BACKEND": "local",

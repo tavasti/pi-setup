@@ -61,11 +61,9 @@ This means `~/.pi/` is READ-ONLY for direct edits but WRITE-OK for copy deployme
 
 ### HARD RULES — NO EXCEPTIONS
 
-#### NEVER edit source code in ~/.pi/ directly
+#### NEVER edit any file under ~/.pi/ directly
 
-Always edit source code in `~/git/` and copy to `~/.pi/`. Never open a `.ts`, `.js`, `.md`, or other source file under `~/.pi/agent/` and make changes.
-
-**Exception: config files** — editing `.json` config files (e.g. `config.json`, `loop-police.json`, `settings.json`) under `~/.pi/` is allowed. These are tuning parameters, not code.
+All changes — code, config, extensions — go through `~/git/` and are deployed via `install.py`. Never open any file under `~/.pi/agent/` for edits.
 
 #### NEVER do git operations under ~/.pi/
 

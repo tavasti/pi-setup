@@ -70,7 +70,6 @@ EXPECTED_PACKAGES = [
     "npm:@felipefontoura/pi-sdd-kit",
     "git:github.com/tavasti/pi-compact-recovery.git",
     "git:github.com/tavasti/pi-compact-meter",
-    "npm:pi-mcp-extension",
 ]
 
 DEPRECATED_PACKAGES = [
@@ -85,6 +84,7 @@ DEPRECATED_PACKAGES = [
     "npm:pi-model-aware-compaction",
     "git:github.com/tavasti/pi-compact-trigger",
     "git:github.com/tavasti/pi-session-logger",
+    "npm:pi-mcp-extension",
 ]
 
 
@@ -147,12 +147,17 @@ def get_installed_packages() -> list[str]:
 # ---------------------------------------------------------------------------
 
 def check_pi_binary() -> None:
-    """Check pi binary exists and version."""
+    """Check pi binary exists, version, and managed-install layout."""
     pi_path = None
-    candidates = [HOME / ".local" / "bin" / "pi"]
-    which_result = run_cmd(["which", "pi"], capture=True)
-    if which_result.returncode == 0:
-        pi_path = Path(which_result.stdout.strip())
+    candidates = [AGENT_DIR / "bin" / "pi", HOME / ".local" / "bin" / "pi"]
+    for c in candidates:
+        if c.exists():
+            pi_path = c
+            break
+    if not pi_path:
+        which_result = run_cmd(["which", "pi"], capture=True)
+        if which_result.returncode == 0:
+            pi_path = Path(which_result.stdout.strip())
 
     if not pi_path or not pi_path.exists():
         check("pi binary", False, "not found")
@@ -164,6 +169,15 @@ def check_pi_binary() -> None:
         check("pi binary", True, f"{version} at {pi_path}")
     else:
         check("pi binary", False, f"version check failed")
+        return
+
+    # Managed installer (pi.dev/install.sh) is required: it pins dependencies
+    # and supports `pi update`. npm-global installs are not accepted.
+    marker = AGENT_DIR / "install" / "managed-install.json"
+    if marker.exists():
+        check("pi managed install", True, "managed-install.json marker present")
+    else:
+        check("pi managed install", False, "npm-global install — run: curl -fsSL https://pi.dev/install.sh | sh")
 
 
 def check_packages() -> None:
@@ -270,6 +284,16 @@ def check_blackhole_config() -> None:
     else:
         check("blackhole memory", False)
 
+    if config.get("tailBehavior") == "pi-default":
+        check("blackhole tailBehavior", True, "pi-default")
+    else:
+        check("blackhole tailBehavior", False, f"got {config.get('tailBehavior')}")
+
+    if config.get("midRunCompaction") == "resume":
+        check("blackhole midRunCompaction", True, "resume")
+    else:
+        check("blackhole midRunCompaction", False, f"got {config.get('midRunCompaction')}")
+
 
 def check_memorywiki() -> None:
     """Check MemoryWiki installation."""
@@ -280,16 +304,18 @@ def check_memorywiki() -> None:
     else:
         check("memorywiki (pipx)", False, "not found in pipx list")
 
-    # Check mcp.json structure
+    # Check mcp.json structure (built-in pi MCP format: builtin:mcp)
     mcp = read_json(AGENT_DIR / "mcp.json")
     if mcp:
         servers = mcp.get("mcpServers", {})
         if "memorywiki-memory" in servers:
             server = servers["memorywiki-memory"]
-            if server.get("transport") == "stdio":
-                check("mcp.json structure", True)
+            if mcp.get("settings") or server.get("transport") or server.get("lifecycle"):
+                check("mcp.json structure", False, "legacy pi-mcp-extension fields present — rewrite for builtin:mcp")
+            elif "command" in server and server.get("args"):
+                check("mcp.json structure", True, "builtin:mcp format (stdio inferred from command)")
             else:
-                check("mcp.json structure", False, "wrong transport")
+                check("mcp.json structure", False, "missing command/args")
         else:
             check("mcp.json structure", False, "memorywiki-memory server missing")
     else:
@@ -315,6 +341,23 @@ def check_extensions() -> None:
             check(f"extension {ext.name}", True)
         else:
             check(f"extension {ext.name}", False, "not found")
+
+    # Check permission-gate has required dangerous patterns
+    pg = AGENT_DIR / "extensions" / "permission-gate.ts"
+    if pg.exists():
+        content = pg.read_text()
+        required_patterns = [
+            ("rm -rf", "rm\\s+(-rf?|--recursive)"),
+            ("sudo", "sudo"),
+            ("chmod 777", "(chmod|chown)"),
+            ("pip --break-system-packages", "--break-system-packages"),
+            ("git clean", "git\\s+clean"),
+        ]
+        for label, pattern in required_patterns:
+            if pattern in content:
+                check(f"permission-gate: {label}", True)
+            else:
+                check(f"permission-gate: {label}", False, "pattern missing")
 
 
 def check_modeloverrides_removed() -> None:
