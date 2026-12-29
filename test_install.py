@@ -46,7 +46,7 @@ EXPECTED_CONFIG_FILES = [
 # Settings.json keys that must have correct values
 EXPECTED_SETTINGS = {
     "compaction.enabled": True,
-    "compaction.reserveTokens": 15000,
+    "compaction.reserveTokens": 7000,
     "compaction.keepRecentTokens": 20000,
     "httpIdleTimeoutMs": 600000,
 }

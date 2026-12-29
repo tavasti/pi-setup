@@ -250,10 +250,10 @@ def check_compaction_settings() -> None:
         check("compaction enabled", False, "not enabled")
 
     reserve = compaction.get("reserveTokens")
-    if reserve == 15000:
-        check("reserveTokens", True, "15000")
+    if reserve == 7000:
+        check("reserveTokens", True, "7000")
     else:
-        check("reserveTokens", False, f"expected 15000, got {reserve}")
+        check("reserveTokens", False, f"expected 7000, got {reserve}")
 
     keep_recent = compaction.get("keepRecentTokens")
     if keep_recent == 20000:

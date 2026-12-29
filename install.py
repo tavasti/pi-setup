@@ -101,56 +101,6 @@ def get_remove_files() -> list[Path]:
     ]
 
 
-def _fix_compact_recovery_json() -> None:
-    """Patch upstream bug: compact-recovery.json missing comma after message field.
-
-    The upstream file has a string value immediately followed by a key on the next
-    line without a comma separator. This is version-agnostic — it matches any
-    string value before messageWillRetry that's missing the comma.
-    """
-    cr_json = (
-        AGENT_DIR
-        / "git"
-        / "github.com"
-        / "tavasti"
-        / "pi-compact-recovery"
-        / "extensions"
-        / "compact-recovery.json"
-    )
-    if not cr_json.exists():
-        return
-    try:
-        content = cr_json.read_text()
-        # First, try to parse — if valid, nothing to fix
-        json.loads(content)
-        return
-    except json.JSONDecodeError:
-        # File has invalid JSON — try to fix
-        pass
-
-    try:
-        content = cr_json.read_text()
-        import re
-        # Fix: add comma before "messageWillRetry" key when preceded by a string value
-        # Pattern: closing-quote + newline + whitespace + opening-quote for next key
-        fixed = re.sub(r'("[^"]*")\n(\s+"messageWillRetry")', r'\1,\n\2', content)
-        if fixed != content:
-            # Verify the fix actually produces valid JSON
-            json.loads(fixed)
-            cr_json.write_text(fixed)
-            log("Fixed compact-recovery.json (missing comma before messageWillRetry)")
-        else:
-            # Try the original hardcoded pattern as fallback
-            old_pat = 'task."\n  "messageWillRetry'
-            new_pat = 'task.",\n  "messageWillRetry'
-            if old_pat in content:
-                fixed = content.replace(old_pat, new_pat)
-                json.loads(fixed)
-                cr_json.write_text(fixed)
-                log("Fixed compact-recovery.json (missing comma)")
-    except Exception:  # noqa: S110
-        log("WARNING: could not fix compact-recovery.json")
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -553,9 +503,6 @@ def phase_install_packages() -> None:
         write_settings(settings)
         log("Reordered packages in settings.json")
 
-    # Post-install fixes for upstream bugs
-    _fix_compact_recovery_json()
-
 
 LLAMA_SERVER = "http://192.168.8.98/llama"
 
@@ -642,7 +589,7 @@ def phase_config_files() -> None:
         # (test HOME has no existing settings.json)
         settings["compaction"] = {
             "enabled": True,
-            "reserveTokens": 15000,
+            "reserveTokens": 7000,
             "keepRecentTokens": 20000,
         }
         settings["httpIdleTimeoutMs"] = 600000
@@ -658,8 +605,8 @@ def phase_config_files() -> None:
         if not compaction.get("enabled"):
             compaction["enabled"] = True
             needs_update = True
-        if compaction.get("reserveTokens") != 15000:
-            compaction["reserveTokens"] = 15000
+        if compaction.get("reserveTokens") != 7000:
+            compaction["reserveTokens"] = 7000
             needs_update = True
         if compaction.get("keepRecentTokens") != 20000:
             compaction["keepRecentTokens"] = 20000

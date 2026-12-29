@@ -224,7 +224,7 @@ Pi's built-in `reserveTokens` in `settings.json` handles headroom-based compacti
 ```json
 "compaction": {
   "enabled": true,
-  "reserveTokens": 15000,
+  "reserveTokens": 7000,
   "keepRecentTokens": 20000
 }
 ```

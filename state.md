@@ -1,5 +1,14 @@
 # Fix Continue State — Session Dump (2026-07-01)
 
+## Decisions Made (install.py — compact-recovery JSON band-aid removed)
+
+`install.py` had a `_fix_compact_recovery_json()` function that regex-patched a missing comma in `pi-compact-recovery`'s `extensions/compact-recovery.json` after every install. Root cause: the syntax bug was committed in our own plugin repo (`6a76c75`), so every clean deploy from GitHub checked out invalid JSON and the installer patched the deployed copy.
+
+- Fix went to the proper place: committed/pushed to `tavasti/pi-compact-recovery` (now `02514f6`, valid JSON, updated message)
+- Removed `_fix_compact_recovery_json()` and its call from `install.py`
+- Redeployed package cleanly: `pi uninstall` + `pi install` → fresh clone at `02514f6`, git-clean, JSON valid
+- Verified: `install.py` + `verify.py` → 35/35 PASS
+
 ## Decisions Made (2026-12-23 — Benchmark/compaction test tooling removed)
 
 Benchmarking was done extensively elsewhere; the local harness and compaction tests are obsolete:

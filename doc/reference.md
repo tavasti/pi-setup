@@ -79,7 +79,7 @@ Key settings:
 ### Compaction (settings.json)
 
 - `compaction.enabled`: true (Pi's native compaction must be enabled)
-- `reserveTokens`: 15000 (compaction fires at contextWindow - reserveTokens)
+- `reserveTokens`: 7000 (compaction fires at contextWindow - reserveTokens)
 - `keepRecentTokens`: 20000 (keep this many recent tokens)
 
 How it works:
