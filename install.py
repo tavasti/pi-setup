@@ -430,7 +430,7 @@ def _install_node_standalone() -> None:
         error("Standalone Node installed but node/npm still not usable")
         sys.exit(1)
     log(f"Node.js installed: {_run_version(node)} at {node} (npm available)")
-    log(f"Add to your shell profile for future shells: export PATH=\"{_standalone_node_bin()}:$PATH\"")
+    log(f"Standalone Node is added to PATH by the pi launcher itself; add {_standalone_node_bin()} to your profile only for direct node/npm use")
 
 
 def _try_upgrade_node_in_place() -> None:
@@ -599,12 +599,116 @@ def phase_install_pi() -> None:
     if new_binary:
         result = run_cmd([str(new_binary), "--version"], capture=True, check=False, use_home_env=True)
         log(f"pi (managed): {result.stdout.strip()} at {new_binary}")
-        bin_dir = str(new_binary.parent)
-        if bin_dir not in os.environ.get("PATH", "").split(":"):
-            log(f"WARNING: {bin_dir} is not on PATH — add it to your shell profile:")
-            log(f'  export PATH="{bin_dir}:$PATH"')
+        # PATH persistence is handled by phase_ensure_path() — the setsid
+        # wrapper suppresses the upstream installer's PATH prompt, so
+        # relying on it (or on a warning) leaves fresh installs without pi.
     else:
-        log("WARNING: installer finished but pi not found — check ~/.pi/agent/bin and add it to PATH")
+        log("WARNING: installer finished but pi not found — check ~/.pi/agent/bin")
+
+
+# ---------------------------------------------------------------------------
+# PATH persistence
+#
+# The managed installer puts the launcher in <agent dir>/bin/pi and records
+# ~/.local/bin/pi as its entrypoint, but its "add to PATH" prompt is gated
+# on /dev/tty and therefore never fires under the setsid wrapper above.
+# install.py must therefore persist PATH itself, otherwise `pi` is not
+# runnable from a fresh shell after a fresh install.
+# ---------------------------------------------------------------------------
+
+def _path_guard_block(bin_dir: Path) -> str:
+    """Guarded, prepend-only PATH block for a profile.
+
+    A plain `export PATH=...:$PATH` duplicates the entry every time the
+    profile is sourced (e.g. nested shells). The `case` guard makes
+    re-sourcing a no-op: the dir is added only when no PATH element
+    already matches it (start, middle, or end, with or without a
+    trailing colon).
+    """
+    d = str(bin_dir)
+    return (
+        "case $PATH in\n"
+        f"    *{d}*) ;;\n"
+        f"    {d}*) ;;\n"
+        f"    *{d}) ;;\n"
+        f"    *{d}:) ;;\n"
+        f"    *) PATH={d}:${{PATH}};;\n"
+        "esac"
+    )
+
+
+def _dir_already_in_profile(existing: str, bin_dir: Path) -> bool:
+    """True if a guard block (ours or hand-written) or export covers bin_dir."""
+    d = str(bin_dir)
+    return f"*{d}*)" in existing or f'export PATH="{d}:' in existing or f"PATH={d}:" in existing
+
+
+def _ensure_profile_paths(profile: Path, bin_dirs: list[Path]) -> None:
+    """Idempotently append missing guarded PATH blocks to a shell profile."""
+    existing = profile.read_text() if profile.exists() else ""
+    missing = [d for d in bin_dirs if not _dir_already_in_profile(existing, d)]
+    if not missing:
+        return
+    if args.dry_run:
+        log(f"DRY-RUN: would append PATH guard blocks to {profile}: {[str(d) for d in missing]}")
+        return
+    try:
+        profile.parent.mkdir(parents=True, exist_ok=True)
+        with open(profile, "a") as f:
+            if existing and not existing.endswith("\n"):
+                f.write("\n")
+            if "# pi-setup: PATH" not in existing:
+                f.write("\n# pi-setup: PATH\n")
+            for d in missing:
+                f.write(_path_guard_block(d) + "\n")
+        log(f"Added PATH guard blocks to {profile}: {[str(d) for d in missing]}")
+    except OSError as e:
+        error(f"Cannot update {profile}: {e}")
+
+
+def _ensure_pi_symlink() -> None:
+    """Ensure ~/.local/bin/pi -> <agent dir>/bin/pi (managed entrypoint)."""
+    target = AGENT_DIR / "bin" / "pi"
+    link = HOME / ".local" / "bin" / "pi"
+    if not target.exists():
+        return
+    if link.is_symlink() and link.resolve() == target.resolve():
+        return
+    if args.dry_run:
+        log(f"DRY-RUN: would symlink {link} -> {target}")
+        return
+    if link.exists() and not link.is_symlink():
+        log(f"WARNING: {link} is a regular file — leaving it, use {target} directly")
+        return
+    try:
+        link.parent.mkdir(parents=True, exist_ok=True)
+        if link.is_symlink():
+            link.unlink()
+        link.symlink_to(target)
+        log(f"Symlinked {link} -> {target}")
+    except OSError as e:
+        error(f"Cannot create symlink {link}: {e}")
+
+
+def phase_ensure_path() -> None:
+    """Persist PATH for pi in shell profiles: only ~/.local/bin.
+
+    pi is reached via the ~/.local/bin/pi symlink (which also covers
+    pipx binaries). ~/.pi/agent/bin is redundant once the symlink
+    exists, and a standalone Node bin is handled by the pi launcher
+    itself (it prepends pi-node/current/bin for its shebang and child
+    processes), so neither needs a profile block.
+    """
+    log("=== Phase: Ensure PATH ===")
+    bin_dir = HOME / ".local" / "bin"
+    _ensure_pi_symlink()
+    _prepend_path(bin_dir)  # current process only; profiles persist it
+    profiles = [HOME / ".bashrc", HOME / ".profile"]
+    zshrc = HOME / ".zshrc"
+    if zshrc.exists() or "zsh" in os.environ.get("SHELL", ""):
+        profiles.append(zshrc)
+    for profile in profiles:
+        _ensure_profile_paths(profile, [bin_dir])
 
 
 def phase_update_pi() -> None:
@@ -1060,6 +1164,7 @@ def main() -> None:
 
     phase_prerequisites()
     phase_install_pi()
+    phase_ensure_path()
     phase_update_pi()
     phase_install_memorywiki()
     phase_uninstall_packages()

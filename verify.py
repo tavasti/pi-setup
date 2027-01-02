@@ -18,6 +18,7 @@ Environment variables:
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -205,6 +206,16 @@ def check_pi_binary() -> None:
     else:
         check("pi binary", False, "version check failed")
         return
+
+    # Binary existing on disk is not enough: `pi` must be resolvable via
+    # PATH in a fresh shell (install.py persists ~/.local/bin and
+    # ~/.pi/agent/bin in shell profiles; the upstream installer's own
+    # PATH prompt never fires under setsid).
+    on_path = shutil.which("pi")
+    if on_path:
+        check("pi on PATH", True, on_path)
+    else:
+        check("pi on PATH", False, "not found via PATH — re-run install.py (persists PATH in shell profiles) or open a new shell")
 
     # Managed installer (pi.dev/install.sh) is required: it pins dependencies
     # and supports `pi update`. npm-global installs are not accepted.
