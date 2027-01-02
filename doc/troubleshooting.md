@@ -1,5 +1,9 @@
 # Troubleshooting
 
+## Pi installer: "No terminal detected; install Node.js 22.19.0 or newer and npm"
+
+Node.js ≥ 22.19.0 or npm was missing/too old, and `install.py` runs the Pi installer under `setsid` (no `/dev/tty`), so the installer's own Node-install prompt could not ask. Fixed by ensuring Node first in `install.py`'s Prerequisites phase (standalone Node 22.x in `~/.local/share/pi-node`, with a prompt if an existing Node needs upgrading). If it recurs: `node --version` / `npm --version`, then re-run `python3 install.py` (or `--install-node-standalone` to skip the prompt). `apt`'s Node 20.x is below the floor.
+
 ## Cannot find module .../pi-ai/dist/index.js/compat
 
 Pi is too old. Run `pi update` and restart.

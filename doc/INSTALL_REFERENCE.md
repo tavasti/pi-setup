@@ -6,6 +6,8 @@ This document should contain all the steps needed to update pi installation to d
 
 ## Prerequisites
 
+**Node.js ≥ 22.19.0 and npm are required** by the managed Pi installer. `install.py` ensures them in its Prerequisites phase, before running the installer: if Node is missing it downloads the standalone Node 22.x tarball to `~/.local/share/pi-node` (no sudo, checksum-verified); if an existing Node is too old it asks what to do — install standalone alongside (recommended), abort, or upgrade in place. Use `python3 install.py --install-node-standalone` to skip the prompt. Distro `apt` Node (e.g. 20.x on Debian/Devuan) is below the floor, so do not rely on it.
+
 **Pi must be a managed installation** (pi ≥ 1.11). npm-global installs do not pin their dependencies and print a migration warning. If `~/.pi/agent/install/managed-install.json` is missing, migrate first:
 
 ```bash

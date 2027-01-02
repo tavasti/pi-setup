@@ -124,7 +124,7 @@ def read_json(path: Path) -> dict | None:
     try:
         with open(path) as f:
             return json.load(f)
-    except (json.JSONDecodeError, IOError, OSError):
+    except (json.JSONDecodeError, OSError):
         return None
 
 
@@ -145,6 +145,41 @@ def get_installed_packages() -> list[str]:
 # ---------------------------------------------------------------------------
 # Checks
 # ---------------------------------------------------------------------------
+
+def check_node() -> None:
+    """Check Node.js >= 22.19.0 and npm (required by the managed Pi installer)."""
+    import shutil
+
+    candidates = [HOME / ".local" / "share" / "pi-node" / "current" / "bin" / "node"]
+    which = shutil.which("node")
+    if which:
+        candidates.append(Path(which))
+    node = next((c for c in candidates if c.exists()), None)
+    if not node:
+        check("node", False, "not found — run install.py (installs standalone Node 22.x)")
+        return
+    result = run_cmd([str(node), "--version"], capture=True)
+    version = _parse_version(result.stdout) if result.returncode == 0 else None
+    if not version or version < (22, 19, 0):
+        check("node", False, f"{result.stdout.strip() or 'unknown'} at {node} — need >= 22.19.0")
+        return
+    check("node", True, f"{result.stdout.strip()} at {node}")
+    if (node.parent / "npm").exists() or shutil.which("npm"):
+        check("npm", True)
+    else:
+        check("npm", False, "not found alongside node or on PATH")
+
+
+def _parse_version(text: str) -> tuple[int, ...] | None:
+    parts = []
+    for piece in text.strip().lstrip("v").split(".")[:3]:
+        if not piece.isdigit():
+            return None
+        parts.append(int(piece))
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts)
+
 
 def check_pi_binary() -> None:
     """Check pi binary exists, version, and managed-install layout."""
@@ -168,7 +203,7 @@ def check_pi_binary() -> None:
         version = result.stdout.strip()
         check("pi binary", True, f"{version} at {pi_path}")
     else:
-        check("pi binary", False, f"version check failed")
+        check("pi binary", False, "version check failed")
         return
 
     # Managed installer (pi.dev/install.sh) is required: it pins dependencies
@@ -476,6 +511,8 @@ def main() -> None:
         print("NO-PI MODE — skipping checks requiring real pi/pipx\n")
     else:
         print()
+
+    check_node()
 
     if not args.no_pi:
         check_pi_binary()

@@ -20,6 +20,12 @@ Usage:
 Environment variables:
   PI_HOME           Override $HOME for pi paths (default: $HOME)
   PI_CODING_AGENT_DIR  Override agent dir (default: $PI_HOME/.pi/agent)
+
+Node.js: the managed Pi installer requires Node >= 22.19.0 and npm. If Node
+is missing, install.py downloads the standalone Node 22.x tarball to
+~/.local/share/pi-node (no sudo). If an existing Node is too old, install.py
+asks what to do (standalone alongside / abort / upgrade in place) unless
+--install-node-standalone is given.
 """
 
 import argparse
@@ -188,7 +194,7 @@ def read_json(path: Path) -> dict:
     try:
         with open(path) as f:
             return json.load(f)
-    except (json.JSONDecodeError, IOError):
+    except (json.JSONDecodeError, OSError):
         return {}
 
 
@@ -273,8 +279,239 @@ def find_pipx_site_packages() -> Path | None:
 # Phases
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Node.js prerequisite
+#
+# The managed Pi installer (pi.dev/install.sh) requires Node >= 22.19.0 and
+# npm, and its Node-install fallback is gated on /dev/tty. install.py runs
+# the installer under setsid (no controlling terminal) so its prompts take
+# defaults — which would make that fallback abort with "No terminal
+# detected". So Node must be ensured here, before phase_install_pi().
+# ---------------------------------------------------------------------------
+
+MIN_NODE_VERSION = (22, 19, 0)
+NODE_DIST_BASE = "https://nodejs.org/dist/latest-v22.x"
+
+
+def _parse_version(text: str) -> tuple[int, ...] | None:
+    """Parse 'v22.19.0' / '22.19.0' into a comparable tuple, else None."""
+    text = text.strip().lstrip("v")
+    parts = []
+    for piece in text.split(".")[:3]:
+        if not piece.isdigit():
+            return None
+        parts.append(int(piece))
+    while len(parts) < 3:
+        parts.append(0)
+    return tuple(parts)
+
+
+def _node_version_ok(version: tuple[int, ...] | None) -> bool:
+    return version is not None and version >= MIN_NODE_VERSION
+
+
+def _standalone_node_base() -> Path:
+    xdg = os.environ.get("XDG_DATA_HOME")
+    if xdg:
+        return Path(xdg) / "pi-node"
+    return HOME / ".local" / "share" / "pi-node"
+
+
+def _standalone_node_bin() -> Path:
+    return _standalone_node_base() / "current" / "bin"
+
+
+def _run_version(binary: Path) -> str | None:
+    try:
+        result = subprocess.run(
+            [str(binary), "--version"], capture_output=True, text=True, timeout=30
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
+def _find_node() -> tuple[Path | None, tuple[int, ...] | None]:
+    """Prefer an existing standalone install, then PATH."""
+    candidates = [_standalone_node_bin() / "node"]
+    which = shutil.which("node")
+    if which:
+        candidates.append(Path(which))
+    for candidate in candidates:
+        if candidate.exists():
+            version_text = _run_version(candidate)
+            if version_text:
+                return candidate, _parse_version(version_text)
+    return None, None
+
+
+def _npm_available(node: Path | None) -> bool:
+    if node and (node.parent / "npm").exists():
+        return True
+    return shutil.which("npm") is not None
+
+
+def _prepend_path(bin_dir: Path) -> None:
+    parts = os.environ.get("PATH", "").split(os.pathsep)
+    if str(bin_dir) not in parts:
+        os.environ["PATH"] = os.pathsep.join([str(bin_dir), *parts])
+
+
+def _install_node_standalone() -> None:
+    """Download, verify, and extract official Node 22.x (no sudo)."""
+    import hashlib
+    import platform
+    import tarfile
+    import tempfile
+
+    system = platform.system().lower()
+    arch = {"x86_64": "x64", "amd64": "x64", "aarch64": "arm64", "arm64": "arm64"}.get(
+        platform.machine().lower()
+    )
+    if system not in ("linux", "darwin") or not arch:
+        error(f"Unsupported platform for standalone Node install: {system}/{platform.machine()}")
+        sys.exit(1)
+    suffix = f"-{system}-{arch}.tar.xz"
+
+    base = _standalone_node_base()
+    tmpdir = Path(tempfile.mkdtemp(prefix="pi-node-"))
+    try:
+        if not shutil.which("curl"):
+            error("curl is required to download standalone Node.js")
+            sys.exit(1)
+        log(f"Downloading Node.js 22.x for {system}-{arch}...")
+        shasums = tmpdir / "SHASUMS256.txt"
+        run_cmd(["curl", "-fsSL", f"{NODE_DIST_BASE}/SHASUMS256.txt", "-o", str(shasums)])
+        node_file = None
+        expected = None
+        for line in shasums.read_text().splitlines():
+            digest, _, name = line.partition(" ")
+            name = name.strip().lstrip("*")
+            if name.startswith("node-v") and name.endswith(suffix):
+                node_file, expected = name, digest.strip()
+                break
+        if not node_file or not expected:
+            error(f"No Node 22.x binary for {system}-{arch} in {NODE_DIST_BASE}")
+            sys.exit(1)
+        archive = tmpdir / node_file
+        run_cmd(["curl", "-fsSL", f"{NODE_DIST_BASE}/{node_file}", "-o", str(archive)])
+        digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+        if digest != expected:
+            error(f"Node download checksum mismatch for {node_file}")
+            sys.exit(1)
+        base.mkdir(parents=True, exist_ok=True)
+        with tarfile.open(archive, "r:xz") as tf:
+            members = tf.getmembers()
+            for member in members:
+                target = (base / member.name).resolve()
+                if not target.is_relative_to(base.resolve()):
+                    error(f"Refusing unsafe tar member: {member.name}")
+                    sys.exit(1)
+            # filter="data" additionally rejects absolute paths / traversal
+            tf.extractall(base, members=members, filter="data")
+        dest = base / node_file.removesuffix(".tar.xz")
+        current = base / "current"
+        if current.is_symlink() or current.exists():
+            current.unlink() if current.is_symlink() else shutil.rmtree(current)
+        current.symlink_to(dest.name, target_is_directory=True)
+    except SystemExit:
+        raise
+    except Exception as e:  # network / extract failures
+        error(f"Standalone Node install failed: {e}")
+        sys.exit(1)
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+    _prepend_path(_standalone_node_bin())
+    node, version = _find_node()
+    if not node or not _node_version_ok(version) or not _npm_available(node):
+        error("Standalone Node installed but node/npm still not usable")
+        sys.exit(1)
+    log(f"Node.js installed: {_run_version(node)} at {node} (npm available)")
+    log(f"Add to your shell profile for future shells: export PATH=\"{_standalone_node_bin()}:$PATH\"")
+
+
+def _try_upgrade_node_in_place() -> None:
+    """Best-effort package-manager upgrade; caller re-checks afterwards."""
+    if shutil.which("apt-get"):
+        run_cmd(["sudo", "apt-get", "update"], check=False)
+        run_cmd(["sudo", "apt-get", "install", "-y", "nodejs", "npm"], check=False)
+    elif shutil.which("brew"):
+        run_cmd(["brew", "upgrade", "node"], check=False)
+    elif shutil.which("apk"):
+        run_cmd(["sudo", "apk", "add", "--update-cache", "nodejs", "npm"], check=False)
+    else:
+        error("No supported package manager (apt-get/brew/apk) for in-place Node upgrade")
+        sys.exit(1)
+
+
+def _prompt_node_upgrade(node: Path, version: tuple[int, ...] | None) -> None:
+    """Ask the user what to do when an existing Node needs upgrading."""
+    found = _run_version(node) or "unknown"
+    if not sys.stdin.isatty():
+        error(
+            f"Node.js {found} at {node} is too old (need >= 22.19.0) and install.py "
+            "is not interactive, so it cannot ask what to do. Re-run with "
+            "--install-node-standalone, or upgrade Node manually."
+        )
+        sys.exit(1)
+    print(f"\n[install] Node.js {found} at {node} is too old (need >= 22.19.0).", flush=True)
+    print("[install] What should I do?", flush=True)
+    print("  [1] Install standalone Node 22.x alongside it (recommended, no sudo)", flush=True)
+    print("  [2] Abort — I will upgrade Node myself", flush=True)
+    print("  [3] Try upgrading the existing install in place (apt/brew/apk)", flush=True)
+    try:
+        choice = input("[install] Choice [1]: ").strip() or "1"
+    except EOFError:
+        choice = "1"
+    if choice == "2":
+        error("Aborted by user: upgrade Node.js to >= 22.19.0, then re-run install.py")
+        sys.exit(1)
+    if choice == "3":
+        _try_upgrade_node_in_place()
+        node2, version2 = _find_node()
+        if node2 and _node_version_ok(version2) and _npm_available(node2):
+            log(f"Node.js upgraded in place: {_run_version(node2)}")
+            return
+        error(
+            f"In-place upgrade did not reach Node >= 22.19.0 (still {_run_version(node2) if node2 else 'not found'}). "
+            "Re-run with --install-node-standalone."
+        )
+        sys.exit(1)
+    if choice != "1":
+        log(f"Unknown choice {choice!r} — installing standalone Node 22.x")
+    _install_node_standalone()
+
+
+def phase_ensure_node() -> None:
+    """Ensure Node.js >= 22.19.0 and npm, before the setsid Pi installer."""
+    if args.skip_pi:
+        log("Skipping Node.js check (--skip-pi)")
+        return
+    if args.dry_run:
+        node, version = _find_node()
+        log(f"DRY-RUN: Node check (found: {_run_version(node) if node else 'none'})")
+        return
+    node, version = _find_node()
+    if node and _node_version_ok(version) and _npm_available(node):
+        log(f"Node.js: {_run_version(node)} at {node} (npm available)")
+        return
+    if not node:
+        # Nothing to upgrade — standalone install needs no decision.
+        log("Node.js not found, installing standalone Node 22.x...")
+        _install_node_standalone()
+        return
+    if getattr(args, "install_node_standalone", False):
+        log(f"Node.js {_run_version(node)} is too old/missing npm — installing standalone (--install-node-standalone)")
+        _install_node_standalone()
+        return
+    _prompt_node_upgrade(node, version)
+
+
 def phase_prerequisites() -> None:
-    """Ensure python3 and pipx are available."""
+    """Ensure python3, Node.js/npm, and pipx are available."""
     log("=== Phase: Prerequisites ===")
 
     # Check python3
@@ -283,6 +520,9 @@ def phase_prerequisites() -> None:
         error("python3 is required but not found")
         sys.exit(1)
     log(f"python3: {result.stdout.strip()}")
+
+    # Node.js/npm — must precede phase_install_pi() (setsid Pi installer).
+    phase_ensure_node()
 
     # Check pipx
     if args.skip_pipx:
@@ -340,6 +580,8 @@ def phase_install_pi() -> None:
     # It has no --yes flag, but every prompt checks for /dev/tty: running it
     # under setsid (no controlling terminal) makes it proceed with the default
     # action non-interactively — no "choose an action" or "start pi now?".
+    # Node is ensured in phase_prerequisites() first, so the installer's own
+    # /dev/tty-gated Node fallback is never reached under setsid.
     if pi_binary:
         log(f"pi at {pi_binary} is not a managed installation — migrating...")
     else:
@@ -517,7 +759,7 @@ def phase_llama_server() -> None:
 
     # Test if server is reachable
     try:
-        urllib.request.urlopen(LLAMA_SERVER, timeout=5)
+        urllib.request.urlopen(LLAMA_SERVER, timeout=5)  # nosec B310 - fixed http:// LAN constant
     except Exception:
         log(f"Llama server {LLAMA_SERVER} unreachable, skipping")
         return
@@ -532,8 +774,7 @@ def phase_llama_server() -> None:
         try:
             url = f"{LLAMA_SERVER}/models.json"
             log(f"Downloading {url}...")
-            response = urllib.request.urlopen(url, timeout=30)
-            models_json.write_bytes(response.read())
+            run_cmd(["curl", "-fsSL", url, "-o", str(models_json)], check=False)
             log(f"Downloaded models.json ({models_json.stat().st_size} bytes)")
         except Exception as e:
             log(f"Failed to download models.json: {e}")
@@ -548,15 +789,14 @@ def phase_llama_server() -> None:
             cert_dir.mkdir(parents=True, exist_ok=True)
             url = f"{LLAMA_SERVER}/llama-server.crt"
             log(f"Downloading {url}...")
-            response = urllib.request.urlopen(url, timeout=30)
-            cert_file.write_bytes(response.read())
+            run_cmd(["curl", "-fsSL", url, "-o", str(cert_file)], check=False)
             log(f"Downloaded certificate ({cert_file.stat().st_size} bytes)")
         except Exception as e:
             log(f"Failed to download certificate: {e}")
 
     # --- Configure NODE_EXTRA_CA_CERTS in .bashrc ---
     bashrc = HOME / ".bashrc"
-    ca_certs_line = f'export NODE_EXTRA_CA_CERTS="$HOME/cert/llama-server.crt"'
+    ca_certs_line = 'export NODE_EXTRA_CA_CERTS="$HOME/cert/llama-server.crt"'
 
     if bashrc.exists():
         content = bashrc.read_text()
@@ -621,10 +861,9 @@ def phase_config_files() -> None:
                 if not aivo:
                     del providers["aivo"]
                 needs_update = True
-        if not providers:
-            if "providers" in settings:
-                del settings["providers"]
-                needs_update = True
+        if not providers and "providers" in settings:
+            del settings["providers"]
+            needs_update = True
 
         # httpIdleTimeoutMs
         if settings.get("httpIdleTimeoutMs") != 600000:
@@ -799,6 +1038,8 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="Show what would be done")
     parser.add_argument("--skip-pi", action="store_true", help="Skip pi installation")
     parser.add_argument("--skip-pipx", action="store_true", help="Skip pipx/MemoryWiki installation")
+    parser.add_argument("--install-node-standalone", action="store_true",
+                        help="If Node is missing/too old, install standalone Node 22.x without prompting")
     parser.add_argument("--home", default=None, help="Override $HOME for pi paths (test mode)")
     parser.add_argument("--config-only", action="store_true",
                         help="Only create config files and extensions (skip system-level phases)")

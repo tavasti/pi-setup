@@ -1,5 +1,11 @@
 # Fix Continue State — Session Dump (2026-07-01)
 
+## Decisions Made (Node.js prerequisite — fresh-machine install failure)
+
+**Problem**: On a new computer with no Node.js, `install.py` failed in `phase_install_pi()`: `pi.dev/install.sh` preflight requires Node ≥ 22.19.0 + npm, and its Node-install fallback is gated on `/dev/tty` — but `install.py` runs the installer under `setsid` (no controlling terminal, to make prompts take defaults), so it aborted with "No terminal detected". `phase_prerequisites()` only checked python3/pipx, so this was masked on machines that already had Node (nvm).
+
+**Fix** (`install.py`): new `phase_ensure_node()` in Prerequisites, before the `setsid` installer (Pi installer stays non-interactive): missing Node → standalone Node 22.x tarball to `~/.local/share/pi-node` (checksum-verified, no sudo, PATH prepended in-process); existing too-old Node → prompt: [1] standalone alongside (default), [2] abort, [3] upgrade in place (apt/brew/apk, re-checked); `--install-node-standalone` skips the prompt; non-tty + too-old Node aborts with instructions. `verify.py` gained `check_node()` (node ≥ 22.19.0 + npm, standalone preferred). Docs updated in `doc/INSTALL_REFERENCE.md` / `doc/troubleshooting.md`. Note: distro `apt` Node 20.x is below the floor.
+
 ## Decisions Made (install.py — compact-recovery JSON band-aid removed)
 
 `install.py` had a `_fix_compact_recovery_json()` function that regex-patched a missing comma in `pi-compact-recovery`'s `extensions/compact-recovery.json` after every install. Root cause: the syntax bug was committed in our own plugin repo (`6a76c75`), so every clean deploy from GitHub checked out invalid JSON and the installer patched the deployed copy.
